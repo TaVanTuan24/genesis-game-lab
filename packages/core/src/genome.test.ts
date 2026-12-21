@@ -1679,3 +1679,39 @@ describe("codex round-6 regression coverage", () => {
     }
   });
 });
+
+describe("unicode cosmetic length boundaries", () => {
+  it("counts Unicode code points for title, summary, displayName, description and UTF-16 code units for glyph", () => {
+    const okDoc = minimal();
+    (okDoc.meta as Record<string, unknown>).title = "😀".repeat(80);
+    (okDoc.meta as Record<string, unknown>).summary = "😀".repeat(400);
+    (okDoc.tiles as Array<Record<string, unknown>>)[0] = {
+      id: "floor",
+      displayName: "😀".repeat(80),
+      description: "😀".repeat(240),
+      glyph: "😀😀", // 4 UTF-16 code units (exact max)
+    };
+    expect(parseValue(okDoc).ok).toBe(true);
+
+    const badDoc = minimal();
+    (badDoc.meta as Record<string, unknown>).title = "😀".repeat(81);
+    (badDoc.meta as Record<string, unknown>).summary = "😀".repeat(401);
+    (badDoc.tiles as Array<Record<string, unknown>>)[0] = {
+      id: "floor",
+      displayName: "😀".repeat(81),
+      description: "😀".repeat(241),
+      glyph: "😀😀😀", // 6 UTF-16 code units (> 4)
+    };
+    const badRes = parseValue(badDoc);
+    expect(badRes.ok).toBe(false);
+    if (!badRes.ok) {
+      expect(badRes.diagnostics.map((d) => [d.code, d.path])).toEqual([
+        ["E_INVALID_DEFAULT_OR_RANGE", "/meta/summary"],
+        ["E_INVALID_DEFAULT_OR_RANGE", "/meta/title"],
+        ["E_INVALID_DEFAULT_OR_RANGE", "/tiles/0/description"],
+        ["E_INVALID_DEFAULT_OR_RANGE", "/tiles/0/displayName"],
+        ["E_INVALID_DEFAULT_OR_RANGE", "/tiles/0/glyph"],
+      ]);
+    }
+  });
+});

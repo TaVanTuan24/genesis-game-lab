@@ -410,6 +410,19 @@ function asBool(ctx: Ctx, node: JsonNode, path: string): void {
   if (node.t !== "bool") typeError(ctx, path, "a boolean", node);
 }
 
+function codePointLength(value: string): number {
+  let count = 0;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) i += 1;
+    }
+    count += 1;
+  }
+  return count;
+}
+
 function checkText(
   ctx: Ctx,
   node: JsonNode,
@@ -417,16 +430,18 @@ function checkText(
   min: number,
   max: number,
   label: string,
+  unit: "codepoints" | "utf16" = "codepoints",
 ): void {
   const value = asString(ctx, node, path);
   if (value === null) return;
-  if (value.length < min || value.length > max) {
+  const len = unit === "utf16" ? value.length : codePointLength(value);
+  if (len < min || len > max) {
     push(
       ctx,
       diag(
         "E_INVALID_DEFAULT_OR_RANGE",
         path,
-        `${label} length ${value.length} is outside [${min}, ${max}].`,
+        `${label} length ${len} is outside [${min}, ${max}].`,
       ),
     );
   }
@@ -603,7 +618,7 @@ function walkCosmetics(ctx: Ctx, key: string, value: JsonNode, path: string): bo
     return true;
   }
   if (key === "glyph") {
-    checkText(ctx, value, path, 1, 4, "glyph");
+    checkText(ctx, value, path, 1, 4, "glyph", "utf16");
     return true;
   }
   if (key === "color") {
