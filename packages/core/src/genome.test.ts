@@ -1724,9 +1724,21 @@ describe("unicode cosmetic length boundaries", () => {
         effects: [{ op: "end_game", outcome: "win", reason: "Final score: 42" }],
       },
     ];
-    (doc.meta as { summary: string }).summary = "Objective: collect all beacons.";
-    // Note: "Objective: ..." starts with a URI-scheme-like prefix at position 0 so test mid-string prose colon
     (doc.meta as { summary: string }).summary = "Reach the exit: collect all beacons.";
     expect(parseValue(doc).ok).toBe(true);
+
+    const nbspDoc = minimal();
+    (nbspDoc.meta as { summary: string }).summary = "Final score:\u00a042";
+    expect(parseValue(nbspDoc).ok).toBe(true);
+
+    const plusDoc = minimal();
+    plusDoc.rules = [
+      {
+        id: "heal",
+        trigger: { op: "on_turn_start" },
+        effects: [{ op: "end_game", outcome: "win", reason: "Bonus +HP: restore health." }],
+      },
+    ];
+    expect(parseValue(plusDoc).ok).toBe(true);
   });
 });

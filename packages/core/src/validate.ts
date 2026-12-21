@@ -206,8 +206,8 @@ function hasEmbeddedUri(value: string): boolean {
   // 3) Any alpha-started scheme containing '+' (e.g. custom+1:) even if empty-path.
   let colon = value.indexOf(":");
   while (colon !== -1) {
-    const next = colon + 1 < value.length ? value.charCodeAt(colon + 1) : -1;
-    if (value.startsWith("//", colon + 1) || (next !== -1 && next > 32)) {
+    const hasNonWsAfter = colon + 1 < value.length && !/\s/.test(value[colon + 1]!);
+    if (value.startsWith("//", colon + 1) || hasNonWsAfter) {
       let pos = colon - 1;
       while (pos >= 0) {
         const code = value.charCodeAt(pos);
@@ -220,21 +220,19 @@ function hasEmbeddedUri(value: string): boolean {
       }
     } else {
       let pos = colon - 1;
-      let sawAlpha = false;
-      let sawPlus = false;
+      let sawPlusToRight = false;
       while (pos >= 0) {
         const code = value.charCodeAt(pos);
         if (isAsciiAlpha(code)) {
-          sawAlpha = true;
+          if (sawPlusToRight) return true;
           pos -= 1;
         } else if ((code >= 48 && code <= 57) || isSchemePunct(code)) {
-          if (code === 43) sawPlus = true;
+          if (code === 43) sawPlusToRight = true;
           pos -= 1;
         } else {
           break;
         }
       }
-      if (sawAlpha && sawPlus) return true;
       let alphaStart = colon;
       while (alphaStart > 0 && isAsciiAlpha(value.charCodeAt(alphaStart - 1))) {
         alphaStart -= 1;
