@@ -1,0 +1,20 @@
+{
+  "name": "genesis-game-lab",
+  "private": true,
+  "license": "MIT",
+  "packageManager": "pnpm@10.34.6",
+  "engines": {
+    "node": "24.22.3",
+    "pnpm": "10.34.6"
+  },
+  "scripts": {
+    "typecheck": "pnpm -r typecheck",
+    "test": "vitest run",
+    "smoke": "vitest run",
+    "build": "pnpm -r build"
+  },
+  "devDependencies": {
+    "typescript": "7.1.2",
+    "vitest": "5.1.2"
+  }
+}
