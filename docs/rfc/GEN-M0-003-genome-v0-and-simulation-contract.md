@@ -890,23 +890,25 @@ These are the choices the fixtures and paper-traces already obey.
 | Seed | Argument of `initialState` and a replay field. It is not a genome field. |
 | Rejection | Illegal and terminal steps return the same state and do not draw. |
 
-### 4.2 Genuinely open questions
+### 4.2 Resolved v0 decisions (formerly open questions) and post-v0 deferrals
 
-These need a decision before M1-001. The draft answers are what the traces use. Replacing an answer requires new traces.
+All v0 questions from the draft are now resolved for Genome v0 (recorded before M1-001 so implementers do not guess). The decisions match the fixtures and paper-traces already in this RFC, so no fixture or trace changes. Runtime simulation behaviors below are **not** implemented in M1-001 (parser, validator, and canonicalization only); they belong to M1-002 through M1-004.
 
-Two earlier questions are resolved by M0-003 R1 and are no longer open. They are recorded as proposed decisions in section 4.1:
+Two earlier questions were resolved by M0-003 R1 and are recorded in section 4.1:
 
-- **Drain point (formerly question 7).** Resolved: `emit_event` drains immediately, before the next effect of the same rule. Paper-trace section 7 distinguishes this from end-of-rule drain.
-- **`once` consumption (formerly question 9).** Resolved: a `once` rule is marked spent after its trigger and all conditions pass and before its first effect, even if the effects are no-ops. A failed condition does not consume it. Paper-trace section 6 shows the difference from marking spent at the end of the rule.
+- **Drain point (formerly question 7).** Resolved for v0: `emit_event` drains immediately, before the next effect of the same rule. Paper-trace section 7 distinguishes this from end-of-rule drain.
+- **`once` consumption (formerly question 9).** Resolved for v0: a `once` rule is marked spent after its trigger and all conditions pass and before its first effect, even if the effects are no-ops. A failed condition does not consume it. Paper-trace section 6 shows the difference from marking spent at the end of the rule.
 
-1. **Simultaneous policy.** Keep the three-value enum, or freeze v0 to `lose_before_win` and delete the field? The fixtures set the field explicitly, so deleting it changes documents but not these four outcomes.
-2. **`interact` legality.** Always legal, as traced, or legal only when a spatial interact filter matches? Fixture 04 plays `interact` twice. The other three traces never play it, and every non-terminal legal set in those traces includes it.
-3. **Behavior hash and rule order.** Keep sorting rules by `(priority, id)`, or preserve declaration order as a final tie-break? The second choice would change both firing and `behaviorHash` whenever two rules share a priority.
-4. **Non-integers.** Forbid every non-integer for good, as v0 does, or plan a later minor version for fixed-point quantities?
-5. **Turn limit versus a last-step win.** Keep the draft (a lone win suppresses the turn limit), or treat the turn limit as a lose that competes inside `lose_before_win`? The second choice would turn a last-step win into a loss.
-6. **Observation of `rngState`.** Keep it visible, or hide it from `observe` while still storing it for replay?
-7. **Modulo bias.** Keep `nextUint32() % length`, or switch to rejection sampling? Fixture 04's first spore cell `(1, 2)` is `2693262067 % 8`.
-8. **Diagonals.** v0 adjacency is orthogonal. Should a later version add diagonals, or is orthogonal permanent?
+The remaining eight questions are resolved for v0 as follows:
+
+1. **Simultaneous policy.** Resolved for v0: keep the three-value enum (`"lose_before_win"`, `"win_before_lose"`, `"draw"`).
+2. **`interact` legality.** Resolved for v0: `interact` is always legal in a non-terminal state.
+3. **Behavior hash and rule order.** Resolved for v0: keep sorting rules by `(priority desc, id asc)` as specified in sections 2.2 and 3.3.
+4. **Non-integers.** Resolved for v0: integers only in v0. Fixed-point quantities beyond v0 remain undecided.
+5. **Turn limit versus a last-step win.** Resolved for v0: a lone win on the last turn beats the turn cap.
+6. **Observation of `rngState`.** Resolved for v0: `observe` includes `rngState`.
+7. **Modulo bias.** Resolved for v0: selection uses modulo (`nextUint32() % length`).
+8. **Diagonals.** Resolved for v0: orthogonal adjacency only in v0. Diagonal adjacency beyond v0 remains undecided.
 
 ---
 
