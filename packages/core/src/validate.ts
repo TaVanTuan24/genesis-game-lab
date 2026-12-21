@@ -199,23 +199,25 @@ function isSchemePunct(code: number): boolean {
 function hasEmbeddedUri(value: string): boolean {
   let colon = value.indexOf(":");
   while (colon !== -1) {
-    // 1) Any hierarchical URI (<scheme>://) anywhere in the string, without crossing punctuation runs like "..."
+    // 1) Any hierarchical URI (<scheme>://) anywhere in the string:
+    //    the [A-Za-z0-9+.-]* run immediately before "://" contains a valid
+    //    [A-Za-z][A-Za-z0-9+.-]*:// suffix iff it contains at least one ASCII letter.
     if (value.startsWith("//", colon + 1)) {
-      let start = colon;
-      while (start > 0) {
-        const prev = value.charCodeAt(start - 1);
-        if (isAsciiAlphaNum(prev)) {
-          start -= 1;
-        } else if (isSchemePunct(prev) && start >= 2 && isAsciiAlphaNum(value.charCodeAt(start - 2))) {
-          start -= 1;
+      let pos = colon - 1;
+      let sawAlpha = false;
+      while (pos >= 0) {
+        const code = value.charCodeAt(pos);
+        if (isAsciiAlpha(code)) {
+          sawAlpha = true;
+          break;
+        }
+        if ((code >= 48 && code <= 57) || isSchemePunct(code)) {
+          pos -= 1;
         } else {
           break;
         }
       }
-      while (start < colon && !isAsciiAlpha(value.charCodeAt(start))) {
-        start += 1;
-      }
-      if (start < colon && isAsciiAlpha(value.charCodeAt(start))) return true;
+      if (sawAlpha) return true;
     }
     // 2) Known URI schemes (hierarchical or non-hierarchical) immediately preceding ':'
     let alphaStart = colon;
@@ -291,41 +293,46 @@ function pushParse(
   push(ctx, diag(error.code, error.path, error.message));
 }
 
-const ARRAY_INDEX_RE = /^(0|[1-9][0-9]*)$/;
+type PathSeg = { kind: "key"; key: string } | { kind: "index"; index: number };
 
-function unescapePointerToken(token: string): string {
-  return token.replace(/~1/g, "/").replace(/~0/g, "~");
+interface DepthEntry {
+  error: ValidationError;
+  segs: PathSeg[];
 }
 
-function compareCanonicalPointer(a: string, b: string): number {
-  if (a === b) return 0;
-  const partsA = a === "" ? [] : a.slice(1).split("/");
-  const partsB = b === "" ? [] : b.slice(1).split("/");
-  const len = Math.min(partsA.length, partsB.length);
+function comparePathSegs(a: readonly PathSeg[], b: readonly PathSeg[]): number {
+  const len = Math.min(a.length, b.length);
   for (let i = 0; i < len; i++) {
-    const sa = partsA[i]!;
-    const sb = partsB[i]!;
-    if (sa === sb) continue;
-    if (ARRAY_INDEX_RE.test(sa) && ARRAY_INDEX_RE.test(sb)) {
-      const diff = Number(sa) - Number(sb);
-      if (diff !== 0) return diff;
+    const sa = a[i]!;
+    const sb = b[i]!;
+    if (sa.kind === "index" && sb.kind === "index") {
+      if (sa.index !== sb.index) return sa.index - sb.index;
       continue;
     }
-    const cmp = compareUtf16(unescapePointerToken(sa), unescapePointerToken(sb));
+    const ta = sa.kind === "key" ? sa.key : String(sa.index);
+    const tb = sb.kind === "key" ? sb.key : String(sb.index);
+    const cmp = compareUtf16(ta, tb);
     if (cmp !== 0) return cmp;
   }
-  return partsA.length - partsB.length;
+  return a.length - b.length;
 }
 
-function collectDepthDiagnostics(node: JsonNode, out: ValidationError[]): void {
+function collectDepthEntries(node: JsonNode, segs: PathSeg[], out: DepthEntry[]): void {
   if (node.t === "error") {
     if (node.diagnostic.code === "E_MAX_DEPTH") {
-      out.push(diag(node.diagnostic.code, node.diagnostic.path, node.diagnostic.message));
+      out.push({
+        error: diag(node.diagnostic.code, node.diagnostic.path, node.diagnostic.message),
+        segs: segs.slice(),
+      });
     }
     return;
   }
   if (node.t === "array") {
-    for (const item of node.items) collectDepthDiagnostics(item, out);
+    for (let i = 0; i < node.items.length; i++) {
+      segs.push({ kind: "index", index: i });
+      collectDepthEntries(node.items[i] as JsonNode, segs, out);
+      segs.pop();
+    }
     return;
   }
   if (node.t !== "object") return;
@@ -333,26 +340,30 @@ function collectDepthDiagnostics(node: JsonNode, out: ValidationError[]): void {
   for (const key of [...groups.keys()].sort(compareUtf16)) {
     const group = groups.get(key) as KeyGroup;
     if (isForbiddenKey(key)) continue;
+    segs.push({ kind: "key", key });
     if (group.extra > 0) {
-      const dupErrors: ValidationError[] = [];
-      for (const val of group.values) collectDepthDiagnostics(val, dupErrors);
-      dupErrors.sort((a, b) => compareCanonicalPointer(a.path, b.path));
-      for (const err of dupErrors) out.push(err);
-      continue;
+      const dupEntries: DepthEntry[] = [];
+      for (const val of group.values) collectDepthEntries(val, segs, dupEntries);
+      dupEntries.sort((a, b) => comparePathSegs(a.segs, b.segs));
+      for (const entry of dupEntries) out.push(entry);
+    } else {
+      collectDepthEntries(group.value, segs, out);
     }
-    collectDepthDiagnostics(group.value, out);
+    segs.pop();
   }
 }
 
 function collectDepthErrors(ctx: Ctx, node: JsonNode): void {
-  collectDepthDiagnostics(node, ctx.diags);
+  const entries: DepthEntry[] = [];
+  collectDepthEntries(node, [], entries);
+  for (const entry of entries) push(ctx, entry.error);
 }
 
 function collectDuplicateDepthErrors(ctx: Ctx, group: KeyGroup): void {
-  const dupErrors: ValidationError[] = [];
-  for (const val of group.values) collectDepthDiagnostics(val, dupErrors);
-  dupErrors.sort((a, b) => compareCanonicalPointer(a.path, b.path));
-  for (const err of dupErrors) push(ctx, err);
+  const dupEntries: DepthEntry[] = [];
+  for (const val of group.values) collectDepthEntries(val, [], dupEntries);
+  dupEntries.sort((a, b) => comparePathSegs(a.segs, b.segs));
+  for (const entry of dupEntries) push(ctx, entry.error);
 }
 
 function typeError(ctx: Ctx, path: string, expected: string, node: JsonNode): void {

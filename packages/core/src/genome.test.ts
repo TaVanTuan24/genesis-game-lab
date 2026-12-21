@@ -1590,3 +1590,39 @@ describe("codex round-4 regression coverage", () => {
     }
   });
 });
+
+describe("codex round-5 regression coverage", () => {
+  it("orders numeric object keys by UTF-16 ('10' before '2') under duplicate-key depth errors", () => {
+    const deep11 = "[[[[[[[[[[[]]]]]]]]]]]";
+    const base = JSON.stringify(minimal());
+    const obj = `{"2":${deep11},"10":${deep11}}`;
+    const text = base.replace('"meta":{"title":"T","summary":"S"}', `"meta":${obj},"meta":${obj}`);
+    const res = parseText(text);
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      const depthPaths = res.diagnostics.filter((d) => d.code === "E_MAX_DEPTH").map((d) => d.path);
+      expect(depthPaths).toHaveLength(4);
+      expect(depthPaths[0]?.startsWith("/meta/10/")).toBe(true);
+      expect(depthPaths[1]?.startsWith("/meta/10/")).toBe(true);
+      expect(depthPaths[2]?.startsWith("/meta/2/")).toBe(true);
+      expect(depthPaths[3]?.startsWith("/meta/2/")).toBe(true);
+    }
+  });
+
+  it("rejects embedded URLs with consecutive scheme punctuation like custom++2://", () => {
+    for (const prose of [
+      "See custom++2://example.invalid",
+      "See 1...custom++2://example.invalid",
+    ]) {
+      const doc = minimal();
+      (doc.meta as { summary: string }).summary = prose;
+      const res = parseValue(doc);
+      expect(res.ok, prose).toBe(false);
+      if (!res.ok) {
+        expect(res.diagnostics).toEqual([
+          expect.objectContaining({ code: "E_FORBIDDEN_CONSTRUCT", path: "/meta/summary" }),
+        ]);
+      }
+    }
+  });
+});
