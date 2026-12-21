@@ -1666,7 +1666,7 @@ describe("codex round-6 regression coverage", () => {
   });
 
   it("rejects arbitrary embedded non-hierarchical URI schemes like news: and did:", () => {
-    for (const prose of ["See news:comp.lang.javascript", "See did:example:123"]) {
+    for (const prose of ["See news:comp.lang.javascript", "See did:example:123", "See mailto:", "See urn:", "See https: example", "See custom+1:"]) {
       const doc = minimal();
       (doc.meta as { summary: string }).summary = prose;
       const res = parseValue(doc);

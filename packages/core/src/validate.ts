@@ -155,14 +155,8 @@ function isForbiddenKey(key: string): boolean {
   return FORBIDDEN_KEYS.has(asciiLower(key));
 }
 
-const WHITESPACE_TOLERANT_SCHEMES = new Set(["javascript", "vbscript", "data"]);
-
 function isAsciiAlpha(code: number): boolean {
   return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
-}
-
-function isAsciiAlphaNum(code: number): boolean {
-  return isAsciiAlpha(code) || (code >= 48 && code <= 57);
 }
 
 function isSchemePunct(code: number): boolean {
@@ -170,40 +164,19 @@ function isSchemePunct(code: number): boolean {
 }
 
 function hasEmbeddedUri(value: string): boolean {
+  // Linear-time check for any RFC 3986 scheme prefix [A-Za-z][A-Za-z0-9+.-]*:
+  // anywhere in the string (including empty-path and whitespace-followed URIs).
   let colon = value.indexOf(":");
   while (colon !== -1) {
-    // 1) Any RFC 3986 URI (<scheme>://<rest> or <scheme>:<non-whitespace>) anywhere in the string:
-    //    the [A-Za-z0-9+.-]* run immediately before ':' contains a valid
-    //    [A-Za-z][A-Za-z0-9+.-]*: suffix iff it contains at least one ASCII letter.
-    const next = colon + 1 < value.length ? value.charCodeAt(colon + 1) : -1;
-    if (value.startsWith("//", colon + 1) || (next !== -1 && next > 32)) {
-      let pos = colon - 1;
-      let sawAlpha = false;
-      while (pos >= 0) {
-        const code = value.charCodeAt(pos);
-        if (isAsciiAlpha(code)) {
-          sawAlpha = true;
-          break;
-        }
-        if ((code >= 48 && code <= 57) || isSchemePunct(code)) {
-          pos -= 1;
-        } else {
-          break;
-        }
+    let pos = colon - 1;
+    while (pos >= 0) {
+      const code = value.charCodeAt(pos);
+      if (isAsciiAlpha(code)) return true;
+      if ((code >= 48 && code <= 57) || isSchemePunct(code)) {
+        pos -= 1;
+      } else {
+        break;
       }
-      if (sawAlpha) return true;
-    }
-    // 2) Dangerous schemes even when followed by whitespace (e.g. "javascript: alert(1)")
-    let alphaStart = colon;
-    while (alphaStart > 0 && isAsciiAlpha(value.charCodeAt(alphaStart - 1))) {
-      alphaStart -= 1;
-    }
-    if (
-      alphaStart < colon &&
-      (alphaStart === 0 || !isAsciiAlphaNum(value.charCodeAt(alphaStart - 1)))
-    ) {
-      const scheme = asciiLower(value.slice(alphaStart, colon));
-      if (WHITESPACE_TOLERANT_SCHEMES.has(scheme)) return true;
     }
     colon = value.indexOf(":", colon + 1);
   }
