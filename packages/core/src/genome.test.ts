@@ -204,14 +204,11 @@ describe("parser boundaries", () => {
     const multiResult = parseText(multi);
     expect(multiResult.ok).toBe(false);
     if (!multiResult.ok) {
-      expect(view(multiResult.diagnostics)).toEqual([
-        {
-          code: "E_SIZE_LIMIT",
-          path: "",
-          message: multiResult.diagnostics[0]?.message,
-        },
-      ]);
       expect(multiResult.diagnostics).toHaveLength(1);
+      expect(multiResult.diagnostics[0]?.code).toBe("E_SIZE_LIMIT");
+      expect(multiResult.diagnostics[0]?.path).toBe("");
+      expect(multiResult.diagnostics[0]?.message).toContain("65537");
+      expect(multiResult.diagnostics[0]?.message).toContain("65536");
     }
     const bytes = new Uint8Array(65537);
     bytes.fill(0x20);
@@ -425,8 +422,24 @@ describe("static validation", () => {
 
   it("rejects limit, id, duplicate, and reference failures", () => {
     const wide = minimal();
-    (wide.grid as { width: number }).width = 2;
-    expect(parseValue(wide).ok).toBe(false);
+    wide.grid = {
+      width: 2,
+      height: 3,
+      rows: [
+        ["floor", "floor"],
+        ["floor", "floor"],
+        ["floor", "floor"],
+      ],
+    };
+    const wideResult = parseValue(wide);
+    expect(wideResult.ok).toBe(false);
+    if (!wideResult.ok) {
+      expect(wideResult.diagnostics).toHaveLength(1);
+      expect(wideResult.diagnostics[0]).toMatchObject({
+        code: "E_LIMIT_EXCEEDED",
+        path: "/grid/width",
+      });
+    }
 
     const emptyTiles = minimal();
     emptyTiles.tiles = [];
@@ -762,5 +775,547 @@ describe("canonicalization and dual hashing", () => {
     decomposed.meta.title = "Cafe\u0301";
     expect(computeContentHash(composed)).toBe(computeContentHash(decomposed));
     expect(canonicalizeContent(composed)).toBe(canonicalizeContent(decomposed));
+  });
+});
+
+describe("regression and boundary coverage", () => {
+  it("rejects prototype-inherited opcode names as E_UNKNOWN_OPCODE without throwing", () => {
+    for (const opName of ["constructor", "toString", "__proto__"]) {
+      const trig = minimal();
+      trig.rules = [
+        {
+          id: "r1",
+          trigger: { op: opName },
+          effects: [{ op: "end_game", outcome: "win", reason: "ok" }],
+        },
+      ];
+      const trigRes = parseValue(trig);
+      expect(trigRes.ok, opName).toBe(false);
+      if (!trigRes.ok) {
+        expect(trigRes.diagnostics).toHaveLength(1);
+        expect(trigRes.diagnostics[0]).toMatchObject({
+          code: "E_UNKNOWN_OPCODE",
+          path: "/rules/0/trigger/op",
+        });
+      }
+
+      const eff = minimal();
+      eff.rules = [
+        {
+          id: "r1",
+          trigger: { op: "on_turn_start" },
+          effects: [{ op: opName }],
+        },
+      ];
+      const effRes = parseValue(eff);
+      expect(effRes.ok, opName).toBe(false);
+      if (!effRes.ok) {
+        expect(effRes.diagnostics).toHaveLength(1);
+        expect(effRes.diagnostics[0]).toMatchObject({
+          code: "E_UNKNOWN_OPCODE",
+          path: "/rules/0/effects/0/op",
+        });
+      }
+    }
+  });
+
+  it("rejects unpaired high and low surrogates (escaped and raw)", () => {
+    const base = JSON.stringify(minimal());
+    for (const badTitle of ['"\\ud800"', '"\\udc00"', '"a\\ud800b"', `"${String.fromCharCode(0xd800)}"`, `"${String.fromCharCode(0xdc00)}"`]) {
+      const res = parseText(base.replace('"title":"T"', `"title":${badTitle}`));
+      expect(res.ok, badTitle).toBe(false);
+      if (!res.ok) {
+        expect(res.diagnostics).toHaveLength(1);
+        expect(res.diagnostics[0]).toMatchObject({
+          code: "E_INVALID_DEFAULT_OR_RANGE",
+          path: "/meta/title",
+        });
+      }
+    }
+  });
+
+  it("rejects ASCII and C1 control characters in strings", () => {
+    const base = JSON.stringify(minimal());
+    for (const bad of ['"\\u0007"', '"\\u007f"', '"\\u0080"', '"\\u0085"', '"\\u009f"']) {
+      const res = parseText(base.replace('"title":"T"', `"title":${bad}`));
+      expect(res.ok, bad).toBe(false);
+      if (!res.ok) {
+        expect(res.diagnostics).toHaveLength(1);
+        expect(res.diagnostics[0]).toMatchObject({
+          code: "E_INVALID_DEFAULT_OR_RANGE",
+          path: "/meta/title",
+        });
+      }
+    }
+  });
+
+  it("preserves key-order invariance when duplicate JSON keys have different values", () => {
+    const base = JSON.stringify(minimal());
+    const a = base.replace('"title":"T"', '"title":"OK","title":"/bad"');
+    const b = base.replace('"title":"T"', '"title":"/bad","title":"OK"');
+    const resA = parseText(a);
+    const resB = parseText(b);
+    expect(resA.ok).toBe(false);
+    expect(resB.ok).toBe(false);
+    if (!resA.ok && !resB.ok) {
+      expect(view(resA.diagnostics)).toEqual(view(resB.diagnostics));
+      expect(resA.diagnostics).toHaveLength(1);
+      expect(resA.diagnostics[0]).toMatchObject({
+        code: "E_DUPLICATE_ID",
+        path: "/meta/title",
+      });
+    }
+  });
+
+  it("emits patrol /max diagnostics before /min in canonical UTF-16 order", () => {
+    const doc = minimal();
+    doc.entities = [{ id: "guard" }];
+    (doc.initial as { entities: unknown[] }).entities = [
+      {
+        instanceId: "guard_1",
+        entityTypeId: "guard",
+        x: 1,
+        y: 1,
+        patrol: { axis: "x", dir: 1, min: -1, max: 5 },
+      },
+    ];
+    const res = parseValue(doc);
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      const paths = res.diagnostics.map((d) => d.path);
+      const maxIdx = paths.indexOf("/initial/entities/0/patrol/max");
+      const minIdx = paths.indexOf("/initial/entities/0/patrol/min");
+      expect(maxIdx).toBeGreaterThanOrEqual(0);
+      expect(minIdx).toBeGreaterThan(maxIdx);
+    }
+  });
+
+  it("rejects embedded URLs in cosmetic prose", () => {
+    const summaryUrl = minimal();
+    (summaryUrl.meta as { summary: string }).summary = "See https://example.com for details";
+    const sRes = parseValue(summaryUrl);
+    expect(sRes.ok).toBe(false);
+    if (!sRes.ok) {
+      expect(sRes.diagnostics).toHaveLength(1);
+      expect(sRes.diagnostics[0]).toMatchObject({
+        code: "E_FORBIDDEN_CONSTRUCT",
+        path: "/meta/summary",
+      });
+    }
+
+    const tileUrl = minimal();
+    (tileUrl.tiles as Array<Record<string, unknown>>)[0]!.displayName = "Visit http://example.test/x";
+    const tRes = parseValue(tileUrl);
+    expect(tRes.ok).toBe(false);
+    if (!tRes.ok) {
+      expect(tRes.diagnostics).toHaveLength(1);
+      expect(tRes.diagnostics[0]).toMatchObject({
+        code: "E_FORBIDDEN_CONSTRUCT",
+        path: "/tiles/0/displayName",
+      });
+    }
+  });
+
+  it("validates set_tile_at.y bounds independently when x has the wrong JSON type", () => {
+    const doc = minimal();
+    doc.rules = [
+      {
+        id: "paint",
+        trigger: { op: "on_turn_start" },
+        effects: [{ op: "set_tile_at", x: "bad", y: 9, tileId: "floor" }],
+      },
+    ];
+    const res = parseValue(doc);
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.diagnostics).toHaveLength(2);
+      expect(res.diagnostics[0]).toMatchObject({
+        code: "E_INVALID_DEFAULT_OR_RANGE",
+        path: "/rules/0/effects/0/x",
+      });
+      expect(res.diagnostics[0]?.message).toContain('"bad"');
+      expect(res.diagnostics[1]).toMatchObject({
+        code: "E_OUT_OF_BOUNDS",
+        path: "/rules/0/effects/0/y",
+      });
+    }
+  });
+
+  it("reports E_MAX_DEPTH even inside scalar-typed fields like meta.title", () => {
+    const doc = minimal();
+    let arr: unknown = [];
+    // root(1) -> meta(2) -> title(3) -> 10 more nested arrays => depth 13
+    for (let i = 0; i < 10; i++) arr = [arr];
+    (doc.meta as Record<string, unknown>).title = arr;
+    const res = parseValue(doc);
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.diagnostics.some((d) => d.code === "E_MAX_DEPTH" && d.path.startsWith("/meta/title/"))).toBe(true);
+    }
+
+    // Depth 12 inside meta.title should NOT produce E_MAX_DEPTH (only type error)
+    let arr12: unknown = [];
+    for (let i = 0; i < 9; i++) arr12 = [arr12];
+    const doc12 = minimal();
+    (doc12.meta as Record<string, unknown>).title = arr12;
+    const res12 = parseValue(doc12);
+    expect(res12.ok).toBe(false);
+    if (!res12.ok) {
+      expect(res12.diagnostics.some((d) => d.code === "E_MAX_DEPTH")).toBe(false);
+    }
+  });
+
+  it("escapes ~ as ~0 and / as ~1 in RFC 6901 pointers", () => {
+    const doc = minimal();
+    doc["a~b/c"] = 1;
+    const res = parseValue(doc);
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.diagnostics).toHaveLength(1);
+      expect(res.diagnostics[0]).toMatchObject({
+        code: "E_UNKNOWN_FIELD",
+        path: "/a~0b~1c",
+      });
+    }
+  });
+
+  it("validates end_game.reason printable ASCII bounds and names the offending value", () => {
+    for (const badReason of ["", "café", "a".repeat(121)]) {
+      const doc = minimal();
+      doc.rules = [
+        {
+          id: "end",
+          trigger: { op: "on_turn_start" },
+          effects: [{ op: "end_game", outcome: "win", reason: badReason }],
+        },
+      ];
+      const res = parseValue(doc);
+      expect(res.ok, badReason).toBe(false);
+      if (!res.ok) {
+        expect(res.diagnostics).toHaveLength(1);
+        expect(res.diagnostics[0]).toMatchObject({
+          code: "E_INVALID_DEFAULT_OR_RANGE",
+          path: "/rules/0/effects/0/reason",
+        });
+        expect(res.diagnostics[0]?.message).toContain(JSON.stringify(badReason));
+      }
+    }
+  });
+
+  it("enforces §1.2 numeric and range boundaries", () => {
+    const makeGrid = (w: number, h: number) => ({
+      width: w,
+      height: h,
+      rows: Array.from({ length: h }, () => Array.from({ length: w }, () => "floor")),
+    });
+
+    // 32x3 valid, 33x3 invalid
+    const g32 = minimal();
+    g32.grid = makeGrid(32, 3);
+    expect(parseValue(g32).ok).toBe(true);
+    const g33 = minimal();
+    g33.grid = makeGrid(33, 3);
+    expect(parseValue(g33).ok).toBe(false);
+
+    // 16x32 = 512 cells valid; 19x27 = 513 cells invalid
+    const g512 = minimal();
+    g512.grid = makeGrid(32, 16);
+    expect(parseValue(g512).ok).toBe(true);
+    const g513 = minimal();
+    g513.grid = makeGrid(27, 19);
+    const r513 = parseValue(g513);
+    expect(r513.ok).toBe(false);
+    if (!r513.ok) {
+      expect(r513.diagnostics).toEqual([
+        expect.objectContaining({ code: "E_LIMIT_EXCEEDED", path: "/grid" }),
+      ]);
+    }
+
+    // maxTurns 1000 vs 1001, maxEventsPerStep 64 vs 65
+    const simOk = minimal();
+    simOk.simulation = { maxTurns: 1000, maxEventsPerStep: 64 };
+    expect(parseValue(simOk).ok).toBe(true);
+    const simBad = minimal();
+    simBad.simulation = { maxTurns: 1001, maxEventsPerStep: 65 };
+    const simRes = parseValue(simBad);
+    expect(simRes.ok).toBe(false);
+    if (!simRes.ok) {
+      expect(simRes.diagnostics.map((d) => [d.code, d.path])).toEqual([
+        ["E_LIMIT_EXCEEDED", "/simulation/maxEventsPerStep"],
+        ["E_LIMIT_EXCEEDED", "/simulation/maxTurns"],
+      ]);
+    }
+
+    // priority -1000..1000
+    const priOk = minimal();
+    priOk.rules = [
+      { id: "r1", priority: -1000, trigger: { op: "on_turn_start" }, effects: [{ op: "end_game", outcome: "win", reason: "a" }] },
+      { id: "r2", priority: 1000, trigger: { op: "on_turn_start" }, effects: [{ op: "end_game", outcome: "win", reason: "b" }] },
+    ];
+    expect(parseValue(priOk).ok).toBe(true);
+    const priBad = minimal();
+    priBad.rules = [
+      { id: "r1", priority: -1001, trigger: { op: "on_turn_start" }, effects: [{ op: "end_game", outcome: "win", reason: "a" }] },
+      { id: "r2", priority: 1001, trigger: { op: "on_turn_start" }, effects: [{ op: "end_game", outcome: "win", reason: "b" }] },
+    ];
+    const priRes = parseValue(priBad);
+    expect(priRes.ok).toBe(false);
+    if (!priRes.ok) {
+      expect(priRes.diagnostics.map((d) => [d.code, d.path])).toEqual([
+        ["E_INVALID_DEFAULT_OR_RANGE", "/rules/0/priority"],
+        ["E_INVALID_DEFAULT_OR_RANGE", "/rules/1/priority"],
+      ]);
+    }
+
+    // resource min/max/initial
+    const resBad = minimal();
+    resBad.resources = [
+      { id: "r1", min: 10, max: 5, initial: 7 },
+      { id: "r2", min: 0, max: 5, initial: 6 },
+    ];
+    const resOut = parseValue(resBad);
+    expect(resOut.ok).toBe(false);
+    if (!resOut.ok) {
+      expect(resOut.diagnostics.some((d) => d.code === "E_INVALID_DEFAULT_OR_RANGE" && d.path === "/resources/0/min")).toBe(true);
+      expect(resOut.diagnostics.some((d) => d.code === "E_INVALID_DEFAULT_OR_RANGE" && d.path === "/resources/1/initial")).toBe(true);
+    }
+
+    // spawn_entity_random_walkable count 1..16
+    const spOk = minimal();
+    spOk.entities = [{ id: "e1" }];
+    spOk.rules = [
+      {
+        id: "r1",
+        trigger: { op: "on_turn_start" },
+        effects: [
+          { op: "spawn_entity_random_walkable", entityTypeId: "e1", count: 1 },
+          { op: "spawn_entity_random_walkable", entityTypeId: "e1", count: 16 },
+        ],
+      },
+    ];
+    expect(parseValue(spOk).ok).toBe(true);
+    const spBad = minimal();
+    spBad.entities = [{ id: "e1" }];
+    spBad.rules = [
+      {
+        id: "r1",
+        trigger: { op: "on_turn_start" },
+        effects: [
+          { op: "spawn_entity_random_walkable", entityTypeId: "e1", count: 0 },
+          { op: "spawn_entity_random_walkable", entityTypeId: "e1", count: 17 },
+        ],
+      },
+    ];
+    const spRes = parseValue(spBad);
+    expect(spRes.ok).toBe(false);
+    if (!spRes.ok) {
+      expect(spRes.diagnostics.map((d) => [d.code, d.path])).toEqual([
+        ["E_LIMIT_EXCEEDED", "/rules/0/effects/0/count"],
+        ["E_LIMIT_EXCEEDED", "/rules/0/effects/1/count"],
+      ]);
+    }
+
+    // equal engineVersionRange bounds
+    const eqRange = minimal();
+    eqRange.engineVersionRange = ">=0.1.0 <0.1.0";
+    const eqRes = parseValue(eqRange);
+    expect(eqRes.ok).toBe(false);
+    if (!eqRes.ok) {
+      expect(eqRes.diagnostics).toEqual([
+        expect.objectContaining({ code: "E_SCHEMA_VERSION", path: "/engineVersionRange" }),
+      ]);
+    }
+  });
+
+  it("tests individual default omissions for contentHash vs behaviorHash and whole-row reordering", () => {
+    const base = mustGenome(
+      JSON.stringify({
+        schemaVersion: "0.1.0",
+        engineVersionRange: ">=0.1.0 <0.2.0",
+        meta: { title: "D", summary: "S" },
+        grid: {
+          width: 3,
+          height: 3,
+          rows: [
+            ["a", "b", "a"],
+            ["b", "a", "b"],
+            ["a", "a", "a"],
+          ],
+        },
+        tiles: [{ id: "a", walkable: true }, { id: "b", walkable: true }],
+        entities: [{ id: "e1", blocksPlayer: false }],
+        resources: [{ id: "r1", initial: 0, min: -999999, max: 999999, clamp: true }],
+        events: [],
+        rules: [
+          {
+            id: "rule1",
+            priority: 0,
+            once: false,
+            trigger: { op: "on_turn_start" },
+            conditions: [],
+            effects: [{ op: "end_game", outcome: "win", reason: "done" }],
+          },
+        ],
+        objectives: [
+          {
+            id: "obj1",
+            priority: 0,
+            outcome: "win",
+            conditions: [{ op: "turn_cmp", cmp: "gte", value: 1 }],
+          },
+        ],
+        initial: { player: { x: 0, y: 0 }, entities: [] },
+        simulation: {
+          maxTurns: 10,
+          maxEventsPerStep: 32,
+          simultaneousOutcomePolicy: "lose_before_win",
+          cascadeOverflowPolicy: "halt_cascade_and_record",
+        },
+      }),
+    );
+
+    const baseContent = computeContentHash(base);
+    const baseBehavior = computeBehaviorHash(base);
+
+    const omissions: Array<[string, (g: GenomeV0) => void]> = [
+      ["tile.walkable", (g) => { delete g.tiles[0]!.walkable; }],
+      ["entity.blocksPlayer", (g) => { delete g.entities[0]!.blocksPlayer; }],
+      ["resource.min", (g) => { delete g.resources[0]!.min; }],
+      ["resource.max", (g) => { delete g.resources[0]!.max; }],
+      ["resource.clamp", (g) => { delete g.resources[0]!.clamp; }],
+      ["rule.priority", (g) => { delete g.rules[0]!.priority; }],
+      ["rule.once", (g) => { delete g.rules[0]!.once; }],
+      ["rule.conditions", (g) => { delete g.rules[0]!.conditions; }],
+      ["objective.priority", (g) => { delete g.objectives[0]!.priority; }],
+      ["simulation.maxEventsPerStep", (g) => { delete g.simulation.maxEventsPerStep; }],
+      ["simulation.simultaneousOutcomePolicy", (g) => { delete g.simulation.simultaneousOutcomePolicy; }],
+      ["simulation.cascadeOverflowPolicy", (g) => { delete g.simulation.cascadeOverflowPolicy; }],
+    ];
+
+    for (const [label, omit] of omissions) {
+      const copy = clone(base);
+      omit(copy);
+      expect(computeContentHash(copy), label).not.toBe(baseContent);
+      expect(computeBehaviorHash(copy), label).toBe(baseBehavior);
+    }
+
+    // Whole-row reorder changes both contentHash and behaviorHash
+    const swappedRows = clone(base);
+    swappedRows.grid.rows = [base.grid.rows[1]!, base.grid.rows[0]!, base.grid.rows[2]!];
+    expect(computeContentHash(swappedRows)).not.toBe(baseContent);
+    expect(computeBehaviorHash(swappedRows)).not.toBe(baseBehavior);
+  });
+
+  it("canonicalizes behavior arrays in exact RFC sort directions", () => {
+    const doc = mustGenome(
+      JSON.stringify({
+        schemaVersion: "0.1.0",
+        engineVersionRange: ">=0.1.0 <0.2.0",
+        meta: { title: "Sort", summary: "Verify exact order" },
+        grid: {
+          width: 3,
+          height: 3,
+          rows: [
+            ["t_b", "t_a", "t_b"],
+            ["t_a", "t_b", "t_a"],
+            ["t_b", "t_a", "t_b"],
+          ],
+        },
+        tiles: [{ id: "t_b" }, { id: "t_a" }],
+        entities: [{ id: "e_b" }, { id: "e_a" }],
+        resources: [
+          { id: "r_b", initial: 0 },
+          { id: "r_a", initial: 0 },
+        ],
+        events: [{ id: "ev_b" }, { id: "ev_a" }],
+        rules: [
+          {
+            id: "rule_b",
+            priority: 1,
+            trigger: { op: "on_turn_start" },
+            conditions: [
+              { op: "turn_cmp", cmp: "gte", value: 2 },
+              { op: "player_on_tile", tileId: "t_a" },
+            ],
+            effects: [{ op: "end_game", outcome: "win", reason: "b" }],
+          },
+          {
+            id: "rule_a",
+            priority: 1,
+            trigger: { op: "on_turn_start" },
+            effects: [{ op: "end_game", outcome: "win", reason: "a" }],
+          },
+          {
+            id: "rule_high",
+            priority: 5,
+            trigger: { op: "on_turn_start" },
+            effects: [{ op: "end_game", outcome: "win", reason: "h" }],
+          },
+        ],
+        objectives: [
+          {
+            id: "obj_low",
+            priority: -1,
+            outcome: "lose",
+            conditions: [{ op: "turn_cmp", cmp: "gte", value: 5 }],
+          },
+          {
+            id: "obj_b",
+            priority: 2,
+            outcome: "win",
+            conditions: [
+              { op: "turn_cmp", cmp: "gte", value: 1 },
+              { op: "player_on_tile", tileId: "t_b" },
+            ],
+          },
+          {
+            id: "obj_a",
+            priority: 2,
+            outcome: "win",
+            conditions: [{ op: "turn_cmp", cmp: "gte", value: 1 }],
+          },
+        ],
+        initial: {
+          player: { x: 0, y: 0 },
+          entities: [
+            { instanceId: "inst_b", entityTypeId: "e_a", x: 1, y: 0 },
+            { instanceId: "inst_a", entityTypeId: "e_b", x: 2, y: 0 },
+          ],
+        },
+        simulation: { maxTurns: 10 },
+      }),
+    );
+
+    const canonical = JSON.parse(canonicalizeBehavior(doc)) as {
+      meta?: unknown;
+      tiles: Array<{ id: string }>;
+      entities: Array<{ id: string }>;
+      resources: Array<{ id: string }>;
+      events: Array<{ id: string }>;
+      initial: { entities: Array<{ instanceId: string }> };
+      rules: Array<{ id: string; conditions: Array<{ op: string }> }>;
+      objectives: Array<{ id: string; conditions: Array<{ op: string }> }>;
+    };
+
+    expect(canonical.meta).toBeUndefined();
+    expect(canonical.tiles.map((t) => t.id)).toEqual(["t_a", "t_b"]);
+    expect(canonical.entities.map((e) => e.id)).toEqual(["e_a", "e_b"]);
+    expect(canonical.resources.map((r) => r.id)).toEqual(["r_a", "r_b"]);
+    expect(canonical.events.map((ev) => ev.id)).toEqual(["ev_a", "ev_b"]);
+    expect(canonical.initial.entities.map((i) => i.instanceId)).toEqual(["inst_a", "inst_b"]);
+    // Rules & objectives: descending priority, then ascending id
+    expect(canonical.rules.map((r) => r.id)).toEqual(["rule_high", "rule_a", "rule_b"]);
+    expect(canonical.objectives.map((o) => o.id)).toEqual(["obj_a", "obj_b", "obj_low"]);
+    // Conditions: ascending UTF-16 JCS string ("{"op":"player_on_tile"..." < "{"cmp":"gte"...")
+    // Wait: JCS sorts keys! {"op":"player_on_tile","tileId":"t_a"} vs {"cmp":"gte","op":"turn_cmp","value":2}
+    // Since "cmp" < "op", turn_cmp's JCS starts with {"cmp":...} < {"op":...}!
+    expect(canonical.rules[2]!.conditions.map((c) => c.op)).toEqual([
+      "turn_cmp",
+      "player_on_tile",
+    ]);
+    expect(canonical.objectives[1]!.conditions.map((c) => c.op)).toEqual([
+      "turn_cmp",
+      "player_on_tile",
+    ]);
   });
 });

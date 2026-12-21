@@ -57,6 +57,19 @@ function controlError(codePoint: number): ValidationError {
   };
 }
 
+function surrogateError(codePoint: number): ValidationError {
+  const hex = codePoint.toString(16).toUpperCase().padStart(4, "0");
+  return {
+    code: "E_INVALID_DEFAULT_OR_RANGE",
+    path: "",
+    message: `String contains unpaired surrogate U+${hex}.`,
+  };
+}
+
+function isControlCode(codePoint: number): boolean {
+  return codePoint <= 0x1f || (codePoint >= 0x7f && codePoint <= 0x9f);
+}
+
 function depthError(path: string): ValidationError {
   return {
     code: "E_MAX_DEPTH",
@@ -202,6 +215,9 @@ class Parser {
     const markControl = (codePoint: number): void => {
       if (!bad) bad = controlError(codePoint);
     };
+    const markSurrogate = (codePoint: number): void => {
+      if (!bad) bad = surrogateError(codePoint);
+    };
     while (this.index < this.text.length) {
       const code = this.text.charCodeAt(this.index);
       if (code === 0x22) {
@@ -268,17 +284,41 @@ class Parser {
               }
               this.index = saved;
             }
+            markSurrogate(codePoint);
             value += String.fromCharCode(codePoint);
             continue;
           }
-          if (codePoint <= 0x1f || codePoint === 0x7f) markControl(codePoint);
+          if (codePoint >= 0xdc00 && codePoint <= 0xdfff) {
+            markSurrogate(codePoint);
+            value += String.fromCharCode(codePoint);
+            continue;
+          }
+          if (isControlCode(codePoint)) markControl(codePoint);
           value += String.fromCharCode(codePoint);
           continue;
         }
         this.fail("", this.index);
         return null;
       }
-      if (code <= 0x1f || code === 0x7f) {
+      if (code >= 0xd800 && code <= 0xdbff) {
+        const next = this.index + 1 < this.text.length ? this.text.charCodeAt(this.index + 1) : -1;
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          value += this.text.slice(this.index, this.index + 2);
+          this.index += 2;
+          continue;
+        }
+        markSurrogate(code);
+        value += this.text[this.index]!;
+        this.index += 1;
+        continue;
+      }
+      if (code >= 0xdc00 && code <= 0xdfff) {
+        markSurrogate(code);
+        value += this.text[this.index]!;
+        this.index += 1;
+        continue;
+      }
+      if (isControlCode(code)) {
         markControl(code);
         value += this.text[this.index]!;
         this.index += 1;
@@ -432,8 +472,13 @@ export function nodeToJson(node: JsonNode): unknown {
     case "object": {
       const out: Record<string, unknown> = {};
       for (const entry of node.entries) {
-        if (Object.prototype.hasOwnProperty.call(out, entry.key)) continue;
-        out[entry.key] = nodeToJson(entry.value);
+        if (Object.hasOwn(out, entry.key)) continue;
+        Object.defineProperty(out, entry.key, {
+          value: nodeToJson(entry.value),
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
       }
       return out;
     }

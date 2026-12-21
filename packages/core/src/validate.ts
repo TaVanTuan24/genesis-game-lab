@@ -1,4 +1,4 @@
-import { diag, type JsonNode } from "./parse-json.js";
+import { diag, type JsonEntry, type JsonNode, type ParseDiagnostic } from "./parse-json.js";
 import { compareUtf16, joinPath } from "./pointer.js";
 import type { ValidationError } from "./types.js";
 
@@ -51,63 +51,79 @@ type FieldKind =
 interface OpSpec {
   required: string[];
   optional: string[];
-  fields: Record<string, FieldKind>;
+  fields: ReadonlyMap<string, FieldKind>;
 }
 
-function op(required: string[], optional: string[], fields: Record<string, FieldKind> = {}): OpSpec {
-  return { required, optional, fields };
+function op(
+  required: string[],
+  optional: string[],
+  fields: Record<string, FieldKind> = {},
+): OpSpec {
+  return { required, optional, fields: new Map(Object.entries(fields)) };
 }
 
-const TRIGGERS: Record<string, OpSpec> = {
-  on_turn_start: op([], []),
-  on_player_move: op([], []),
-  on_player_enter_tile: op(["tileId"], [], { tileId: "tile" }),
-  on_player_interact: op([], ["tileId", "entityTypeId"], {
-    tileId: "tile",
-    entityTypeId: "entity",
-  }),
-  on_entity_overlap: op(["entityTypeId"], [], { entityTypeId: "entity" }),
-  on_event: op(["eventId"], [], { eventId: "event" }),
-  on_turn_end: op([], []),
-};
+const TRIGGERS: ReadonlyMap<string, OpSpec> = new Map<string, OpSpec>([
+  ["on_turn_start", op([], [])],
+  ["on_player_move", op([], [])],
+  ["on_player_enter_tile", op(["tileId"], [], { tileId: "tile" })],
+  [
+    "on_player_interact",
+    op([], ["tileId", "entityTypeId"], {
+      tileId: "tile",
+      entityTypeId: "entity",
+    }),
+  ],
+  ["on_entity_overlap", op(["entityTypeId"], [], { entityTypeId: "entity" })],
+  ["on_event", op(["eventId"], [], { eventId: "event" })],
+  ["on_turn_end", op([], [])],
+]);
 
-const CONDITIONS: Record<string, OpSpec> = {
-  resource_cmp: op(["resourceId", "cmp", "value"], [], {
-    resourceId: "resource",
-    cmp: "cmp",
-    value: "int",
-  }),
-  turn_cmp: op(["cmp", "value"], [], { cmp: "cmp", value: "int" }),
-  player_on_tile: op(["tileId"], [], { tileId: "tile" }),
-  entity_count_cmp: op(["entityTypeId", "cmp", "value"], [], {
-    entityTypeId: "entity",
-    cmp: "cmp",
-    value: "int",
-  }),
-  player_adjacent_entity: op(["entityTypeId"], [], { entityTypeId: "entity" }),
-  entity_at_player: op(["entityTypeId"], [], { entityTypeId: "entity" }),
-};
+const CONDITIONS: ReadonlyMap<string, OpSpec> = new Map<string, OpSpec>([
+  [
+    "resource_cmp",
+    op(["resourceId", "cmp", "value"], [], {
+      resourceId: "resource",
+      cmp: "cmp",
+      value: "int",
+    }),
+  ],
+  ["turn_cmp", op(["cmp", "value"], [], { cmp: "cmp", value: "int" })],
+  ["player_on_tile", op(["tileId"], [], { tileId: "tile" })],
+  [
+    "entity_count_cmp",
+    op(["entityTypeId", "cmp", "value"], [], {
+      entityTypeId: "entity",
+      cmp: "cmp",
+      value: "int",
+    }),
+  ],
+  ["player_adjacent_entity", op(["entityTypeId"], [], { entityTypeId: "entity" })],
+  ["entity_at_player", op(["entityTypeId"], [], { entityTypeId: "entity" })],
+]);
 
-const EFFECTS: Record<string, OpSpec> = {
-  modify_resource: op(["resourceId", "delta"], [], { resourceId: "resource", delta: "int" }),
-  set_resource: op(["resourceId", "value"], [], { resourceId: "resource", value: "int" }),
-  set_tile_at_player: op(["tileId"], [], { tileId: "tile" }),
-  set_tile_at: op(["x", "y", "tileId"], [], { x: "x", y: "y", tileId: "tile" }),
-  remove_entity_at_player: op(["entityTypeId"], [], { entityTypeId: "entity" }),
-  spawn_entity_random_walkable: op(["entityTypeId", "count"], [], {
-    entityTypeId: "entity",
-    count: "count",
-  }),
-  move_entities_patrol: op(["entityTypeId"], [], { entityTypeId: "entity" }),
-  emit_event: op(["eventId"], [], { eventId: "event" }),
-  end_game: op(["outcome", "reason"], [], { outcome: "outcome", reason: "reason" }),
-};
+const EFFECTS: ReadonlyMap<string, OpSpec> = new Map<string, OpSpec>([
+  ["modify_resource", op(["resourceId", "delta"], [], { resourceId: "resource", delta: "int" })],
+  ["set_resource", op(["resourceId", "value"], [], { resourceId: "resource", value: "int" })],
+  ["set_tile_at_player", op(["tileId"], [], { tileId: "tile" })],
+  ["set_tile_at", op(["x", "y", "tileId"], [], { x: "x", y: "y", tileId: "tile" })],
+  ["remove_entity_at_player", op(["entityTypeId"], [], { entityTypeId: "entity" })],
+  [
+    "spawn_entity_random_walkable",
+    op(["entityTypeId", "count"], [], {
+      entityTypeId: "entity",
+      count: "count",
+    }),
+  ],
+  ["move_entities_patrol", op(["entityTypeId"], [], { entityTypeId: "entity" })],
+  ["emit_event", op(["eventId"], [], { eventId: "event" })],
+  ["end_game", op(["outcome", "reason"], [], { outcome: "outcome", reason: "reason" })],
+]);
 
 interface KeyGroup {
   key: string;
   value: JsonNode;
   extra: number;
-  keyBad: JsonNode extends never ? never : import("./parse-json.js").ParseDiagnostic | null;
+  keyBad: ParseDiagnostic | null;
 }
 
 interface Ctx {
@@ -116,6 +132,9 @@ interface Ctx {
   entities: Set<string>;
   resources: Set<string>;
   events: Set<string>;
+  rules: Set<string>;
+  objectives: Set<string>;
+  initialInstances: Set<string>;
   gridWidth?: number;
   gridHeight?: number;
   rows?: string[][];
@@ -137,6 +156,7 @@ function isForbiddenKey(key: string): boolean {
 
 function isForbiddenString(value: string): boolean {
   if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(value)) return true;
+  if (/[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(value)) return true;
   if (value.includes("../")) return true;
   return value.startsWith("/") || value.startsWith("./") || value.startsWith("\\");
 }
@@ -159,16 +179,64 @@ function isValidRange(value: string): boolean {
   return false;
 }
 
+function describeNode(node: JsonNode): string {
+  switch (node.t) {
+    case "string": {
+      const sample = node.value.length > 40 ? `${node.value.slice(0, 40)}...` : node.value;
+      return `string ${JSON.stringify(sample)}`;
+    }
+    case "number":
+      return `number ${node.value}`;
+    case "bool":
+      return `boolean ${node.value}`;
+    case "null":
+      return "null";
+    case "array":
+      return "array";
+    case "object":
+      return "object";
+    case "error":
+      return "invalid value";
+  }
+}
+
 function push(ctx: Ctx, error: ValidationError): void {
   ctx.diags.push(error);
 }
 
-function pushParse(ctx: Ctx, error: { code: ValidationError["code"]; path: string; message: string }): void {
+function pushParse(
+  ctx: Ctx,
+  error: { code: ValidationError["code"]; path: string; message: string },
+): void {
   push(ctx, diag(error.code, error.path, error.message));
 }
 
-function typeError(ctx: Ctx, path: string, expected: string): void {
-  push(ctx, diag("E_INVALID_DEFAULT_OR_RANGE", path, `Expected ${expected}.`));
+function collectDepthErrors(ctx: Ctx, node: JsonNode): void {
+  if (node.t === "error") {
+    if (node.diagnostic.code === "E_MAX_DEPTH") pushParse(ctx, node.diagnostic);
+    return;
+  }
+  if (node.t === "array") {
+    for (const item of node.items) collectDepthErrors(ctx, item);
+    return;
+  }
+  if (node.t !== "object") return;
+  const groups = groupEntries(node.entries);
+  for (const key of [...groups.keys()].sort(compareUtf16)) {
+    const group = groups.get(key) as KeyGroup;
+    if (group.extra > 0 || isForbiddenKey(key)) continue;
+    collectDepthErrors(ctx, group.value);
+  }
+}
+
+function typeError(ctx: Ctx, path: string, expected: string, node: JsonNode): void {
+  push(
+    ctx,
+    diag("E_INVALID_DEFAULT_OR_RANGE", path, `Expected ${expected}, got ${describeNode(node)}.`),
+  );
+  if (node.t === "array" || node.t === "object") {
+    collectDepthErrors(ctx, node);
+  }
 }
 
 function rejectParse(ctx: Ctx, node: JsonNode): boolean {
@@ -177,45 +245,59 @@ function rejectParse(ctx: Ctx, node: JsonNode): boolean {
   return true;
 }
 
-function firstMap(node: JsonNode): Map<string, JsonNode> {
+function uniqueMap(node: JsonNode): Map<string, JsonNode> {
   const map = new Map<string, JsonNode>();
   if (node.t !== "object") return map;
+  const duplicated = new Set<string>();
   for (const entry of node.entries) {
-    if (!map.has(entry.key)) map.set(entry.key, entry.value);
+    if (duplicated.has(entry.key)) continue;
+    if (map.has(entry.key)) {
+      map.delete(entry.key);
+      duplicated.add(entry.key);
+    } else {
+      map.set(entry.key, entry.value);
+    }
   }
   return map;
 }
 
 function readNumberField(node: JsonNode, key: string): number | null {
-  const value = firstMap(node).get(key);
+  const value = uniqueMap(node).get(key);
   return value && value.t === "number" ? value.value : null;
 }
 
-function groupEntries(entries: import("./parse-json.js").JsonEntry[]): Map<string, KeyGroup> {
+function groupEntries(entries: JsonEntry[]): Map<string, KeyGroup> {
   const groups = new Map<string, KeyGroup>();
   for (const entry of entries) {
     const existing = groups.get(entry.key);
     if (!existing) {
-      groups.set(entry.key, { key: entry.key, value: entry.value, extra: 0, keyBad: entry.keyBad });
+      groups.set(entry.key, {
+        key: entry.key,
+        value: entry.value,
+        extra: 0,
+        keyBad: entry.keyBad,
+      });
     } else {
       existing.extra += 1;
+      if (!existing.keyBad && entry.keyBad) existing.keyBad = entry.keyBad;
     }
   }
   return groups;
 }
 
-function emitKeyPreamble(ctx: Ctx, group: KeyGroup | undefined, path: string, key: string): void {
-  if (!group) return;
+function emitKeyPreamble(ctx: Ctx, group: KeyGroup | undefined, path: string, key: string): boolean {
+  if (!group) return false;
   if (group.keyBad) pushParse(ctx, group.keyBad);
   for (let i = 0; i < group.extra; i++) {
     push(ctx, diag("E_DUPLICATE_ID", path, `Duplicate key "${key}".`));
   }
+  return group.extra > 0;
 }
 
 function asString(ctx: Ctx, node: JsonNode, path: string): string | null {
   if (rejectParse(ctx, node)) return null;
   if (node.t !== "string") {
-    typeError(ctx, path, "a string");
+    typeError(ctx, path, "a string", node);
     return null;
   }
   if (node.bad) {
@@ -232,7 +314,7 @@ function asString(ctx: Ctx, node: JsonNode, path: string): string | null {
 function readInt(ctx: Ctx, node: JsonNode, path: string): number | null {
   if (rejectParse(ctx, node)) return null;
   if (node.t !== "number") {
-    typeError(ctx, path, "an integer");
+    typeError(ctx, path, "an integer", node);
     return null;
   }
   return node.value;
@@ -240,10 +322,17 @@ function readInt(ctx: Ctx, node: JsonNode, path: string): number | null {
 
 function asBool(ctx: Ctx, node: JsonNode, path: string): void {
   if (rejectParse(ctx, node)) return;
-  if (node.t !== "bool") typeError(ctx, path, "a boolean");
+  if (node.t !== "bool") typeError(ctx, path, "a boolean", node);
 }
 
-function checkText(ctx: Ctx, node: JsonNode, path: string, min: number, max: number, label: string): void {
+function checkText(
+  ctx: Ctx,
+  node: JsonNode,
+  path: string,
+  min: number,
+  max: number,
+  label: string,
+): void {
   const value = asString(ctx, node, path);
   if (value === null) return;
   if (value.length < min || value.length > max) {
@@ -258,7 +347,12 @@ function checkText(ctx: Ctx, node: JsonNode, path: string, min: number, max: num
   }
 }
 
-function checkUserId(ctx: Ctx, node: JsonNode, path: string, seen: Set<string> | null): string | null {
+function checkUserId(
+  ctx: Ctx,
+  node: JsonNode,
+  path: string,
+  seen: Set<string> | null,
+): string | null {
   const value = asString(ctx, node, path);
   if (value === null) return null;
   if (value.startsWith("sys_") || value.startsWith("__")) {
@@ -279,7 +373,13 @@ function checkUserId(ctx: Ctx, node: JsonNode, path: string, seen: Set<string> |
   return value;
 }
 
-function checkRef(ctx: Ctx, node: JsonNode, path: string, registry: string, ids: { has(id: string): boolean }): void {
+function checkRef(
+  ctx: Ctx,
+  node: JsonNode,
+  path: string,
+  registry: string,
+  ids: { has(id: string): boolean },
+): void {
   const value = asString(ctx, node, path);
   if (value === null) return;
   if (!ids.has(value)) {
@@ -294,9 +394,11 @@ function checkRef(ctx: Ctx, node: JsonNode, path: string, registry: string, ids:
 }
 
 function boundOf(node: JsonNode, key: string, fallback: number): number | null {
-  const value = firstMap(node).get(key);
-  if (!value) return fallback;
-  return value.t === "number" ? value.value : null;
+  const groups = groupEntries(node.t === "object" ? node.entries : []);
+  const group = groups.get(key);
+  if (!group) return fallback;
+  if (group.extra > 0) return null;
+  return group.value.t === "number" ? group.value.value : null;
 }
 
 type FieldHandler = (key: string, value: JsonNode, path: string) => void;
@@ -315,11 +417,12 @@ function visitFields(
   for (const key of ordered) {
     const fieldPath = joinPath(path, key);
     const group = groups.get(key);
-    emitKeyPreamble(ctx, group, fieldPath, key);
+    const duplicated = emitKeyPreamble(ctx, group, fieldPath, key);
     if (!group) {
       push(ctx, diag("E_INVALID_DEFAULT_OR_RANGE", fieldPath, `Missing required field "${key}".`));
       continue;
     }
+    if (duplicated) continue;
     if (isForbiddenKey(key)) {
       push(ctx, diag("E_FORBIDDEN_CONSTRUCT", fieldPath, `Key "${key}" is forbidden.`));
       continue;
@@ -356,7 +459,8 @@ function walkFree(ctx: Ctx, node: JsonNode, path: string): void {
   for (const key of [...groups.keys()].sort(compareUtf16)) {
     const fieldPath = joinPath(path, key);
     const group = groups.get(key) as KeyGroup;
-    emitKeyPreamble(ctx, group, fieldPath, key);
+    const duplicated = emitKeyPreamble(ctx, group, fieldPath, key);
+    if (duplicated) continue;
     if (isForbiddenKey(key)) {
       push(ctx, diag("E_FORBIDDEN_CONSTRUCT", fieldPath, `Key "${key}" is forbidden.`));
       continue;
@@ -375,7 +479,7 @@ function walkArray(
 ): void {
   if (rejectParse(ctx, node)) return;
   if (node.t !== "array") {
-    typeError(ctx, path, "an array");
+    typeError(ctx, path, "an array", node);
     return;
   }
   if (node.items.length < min || node.items.length > max) {
@@ -389,10 +493,14 @@ function walkArray(
   }
 }
 
-function requireObject(ctx: Ctx, node: JsonNode, path: string): node is Extract<JsonNode, { t: "object" }> {
+function requireObject(
+  ctx: Ctx,
+  node: JsonNode,
+  path: string,
+): node is Extract<JsonNode, { t: "object" }> {
   if (rejectParse(ctx, node)) return false;
   if (node.t !== "object") {
-    typeError(ctx, path, "an object");
+    typeError(ctx, path, "an object", node);
     return false;
   }
   return true;
@@ -422,7 +530,14 @@ function walkCosmetics(ctx: Ctx, key: string, value: JsonNode, path: string): bo
 }
 
 const TILE_FIELDS = new Set(["id", "displayName", "glyph", "color", "description", "walkable"]);
-const ENTITY_FIELDS = new Set(["id", "displayName", "glyph", "color", "description", "blocksPlayer"]);
+const ENTITY_FIELDS = new Set([
+  "id",
+  "displayName",
+  "glyph",
+  "color",
+  "description",
+  "blocksPlayer",
+]);
 const RESOURCE_FIELDS = new Set([
   "id",
   "displayName",
@@ -539,7 +654,10 @@ function walkCount(ctx: Ctx, node: JsonNode, path: string): void {
 function walkOutcome(ctx: Ctx, node: JsonNode, path: string): void {
   const value = asString(ctx, node, path);
   if (value !== null && value !== "win" && value !== "lose") {
-    push(ctx, diag("E_INVALID_DEFAULT_OR_RANGE", path, `Outcome "${value}" is not "win" or "lose".`));
+    push(
+      ctx,
+      diag("E_INVALID_DEFAULT_OR_RANGE", path, `Outcome "${value}" is not "win" or "lose".`),
+    );
   }
 }
 
@@ -554,7 +672,11 @@ function walkReason(ctx: Ctx, node: JsonNode, path: string): void {
   if (!printable) {
     push(
       ctx,
-      diag("E_INVALID_DEFAULT_OR_RANGE", path, "Reason must be 1 to 120 printable ASCII characters."),
+      diag(
+        "E_INVALID_DEFAULT_OR_RANGE",
+        path,
+        `Reason ${JSON.stringify(value)} must be 1 to 120 printable ASCII characters.`,
+      ),
     );
   }
 }
@@ -564,19 +686,30 @@ function coordLimit(ctx: Ctx, axis: "x" | "y"): number | undefined {
   return size === undefined ? undefined : size - 1;
 }
 
-function walkAxisCoord(ctx: Ctx, node: JsonNode, path: string, axis: "x" | "y", skip: boolean): boolean {
+function walkAxisCoord(
+  ctx: Ctx,
+  node: JsonNode,
+  path: string,
+  axis: "x" | "y",
+  skip: boolean,
+): boolean {
   const value = readInt(ctx, node, path);
-  if (value === null) return false;
-  if (skip) return false;
+  if (value === null || skip) return false;
   const max = coordLimit(ctx, axis);
   if (max !== undefined && (value < 0 || value > max)) {
     push(ctx, diag("E_OUT_OF_BOUNDS", path, `Coordinate ${value} is outside [0, ${max}].`));
-    return false;
+    return true;
   }
-  return true;
+  return false;
 }
 
-function walkKind(ctx: Ctx, kind: FieldKind, node: JsonNode, path: string, xOk: { failed: boolean }): void {
+function walkKind(
+  ctx: Ctx,
+  kind: FieldKind,
+  node: JsonNode,
+  path: string,
+  xState: { outOfBounds: boolean },
+): void {
   switch (kind) {
     case "tile":
       checkRef(ctx, node, path, "tiles", ctx.tileWalk);
@@ -606,10 +739,10 @@ function walkKind(ctx: Ctx, kind: FieldKind, node: JsonNode, path: string, xOk: 
       walkReason(ctx, node, path);
       return;
     case "x":
-      if (!walkAxisCoord(ctx, node, path, "x", false)) xOk.failed = true;
+      if (walkAxisCoord(ctx, node, path, "x", false)) xState.outOfBounds = true;
       return;
     case "y":
-      walkAxisCoord(ctx, node, path, "y", xOk.failed);
+      walkAxisCoord(ctx, node, path, "y", xState.outOfBounds);
       return;
   }
 }
@@ -624,20 +757,23 @@ function walkOpcode(
   const groups = groupEntries(node.entries);
   const opPath = joinPath(path, "op");
   const opGroup = groups.get("op");
-  emitKeyPreamble(ctx, opGroup, opPath, "op");
+  const opDuplicated = emitKeyPreamble(ctx, opGroup, opPath, "op");
   const table = slot === "trigger" ? TRIGGERS : slot === "condition" ? CONDITIONS : EFFECTS;
   const allowlist = slot === "effect" ? "effect" : slot;
   let spec: OpSpec | null = null;
   let opName: string | null = null;
   if (!opGroup) {
     push(ctx, diag("E_INVALID_DEFAULT_OR_RANGE", opPath, 'Missing required field "op".'));
-  } else {
+  } else if (!opDuplicated) {
     const name = asString(ctx, opGroup.value, opPath);
     if (name !== null) {
       opName = name;
-      const found = table[name];
+      const found = table.get(name);
       if (!found) {
-        push(ctx, diag("E_UNKNOWN_OPCODE", opPath, `Opcode "${name}" is not in the ${allowlist} allowlist.`));
+        push(
+          ctx,
+          diag("E_UNKNOWN_OPCODE", opPath, `Opcode "${name}" is not in the ${allowlist} allowlist.`),
+        );
       } else {
         spec = found;
       }
@@ -649,7 +785,8 @@ function walkOpcode(
     for (const key of keys) {
       const fieldPath = joinPath(path, key);
       const group = groups.get(key) as KeyGroup;
-      emitKeyPreamble(ctx, group, fieldPath, key);
+      const duplicated = emitKeyPreamble(ctx, group, fieldPath, key);
+      if (duplicated) continue;
       if (isForbiddenKey(key)) {
         push(ctx, diag("E_FORBIDDEN_CONSTRUCT", fieldPath, `Key "${key}" is forbidden.`));
       }
@@ -660,15 +797,16 @@ function walkOpcode(
   const allowed = new Set(["op", ...spec.required, ...spec.optional]);
   const names = new Set<string>([...groups.keys(), ...spec.required]);
   names.delete("op");
-  const xOk = { failed: false };
+  const xState = { outOfBounds: false };
   for (const key of [...names].sort(compareUtf16)) {
     const fieldPath = joinPath(path, key);
     const group = groups.get(key);
-    emitKeyPreamble(ctx, group, fieldPath, key);
+    const duplicated = emitKeyPreamble(ctx, group, fieldPath, key);
     if (!group) {
       push(ctx, diag("E_INVALID_DEFAULT_OR_RANGE", fieldPath, `Missing required field "${key}".`));
       continue;
     }
+    if (duplicated) continue;
     if (isForbiddenKey(key)) {
       push(ctx, diag("E_FORBIDDEN_CONSTRUCT", fieldPath, `Key "${key}" is forbidden.`));
       continue;
@@ -678,8 +816,8 @@ function walkOpcode(
       walkFree(ctx, group.value, fieldPath);
       continue;
     }
-    const kind = spec.fields[key];
-    if (kind) walkKind(ctx, kind, group.value, fieldPath, xOk);
+    const kind = spec.fields.get(key);
+    if (kind) walkKind(ctx, kind, group.value, fieldPath, xState);
   }
   if (
     slot === "trigger" &&
@@ -701,7 +839,10 @@ function walkOpcode(
 function walkPriority(ctx: Ctx, node: JsonNode, path: string): void {
   const value = readInt(ctx, node, path);
   if (value !== null && (value < -1000 || value > 1000)) {
-    push(ctx, diag("E_INVALID_DEFAULT_OR_RANGE", path, `Value ${value} is outside [-1000, 1000].`));
+    push(
+      ctx,
+      diag("E_INVALID_DEFAULT_OR_RANGE", path, `Value ${value} is outside [-1000, 1000].`),
+    );
   }
 }
 
@@ -726,22 +867,35 @@ function walkRule(ctx: Ctx, node: JsonNode, path: string, seen: Set<string>): vo
 
 function walkObjective(ctx: Ctx, node: JsonNode, path: string, seen: Set<string>): void {
   if (!requireObject(ctx, node, path)) return;
-  visitFields(ctx, node, path, ["id", "outcome", "conditions"], OBJECTIVE_FIELDS, (key, value, fieldPath) => {
-    if (key === "id") checkUserId(ctx, value, fieldPath, seen);
-    else if (key === "outcome") walkOutcome(ctx, value, fieldPath);
-    else if (key === "conditions") {
-      walkArray(ctx, value, fieldPath, 1, 8, (item, itemPath) => {
-        walkOpcode(ctx, item, itemPath, "condition");
-      });
-    } else if (key === "priority") walkPriority(ctx, value, fieldPath);
-    else walkCosmetics(ctx, key, value, fieldPath);
-  });
+  visitFields(
+    ctx,
+    node,
+    path,
+    ["id", "outcome", "conditions"],
+    OBJECTIVE_FIELDS,
+    (key, value, fieldPath) => {
+      if (key === "id") checkUserId(ctx, value, fieldPath, seen);
+      else if (key === "outcome") walkOutcome(ctx, value, fieldPath);
+      else if (key === "conditions") {
+        walkArray(ctx, value, fieldPath, 1, 8, (item, itemPath) => {
+          walkOpcode(ctx, item, itemPath, "condition");
+        });
+      } else if (key === "priority") walkPriority(ctx, value, fieldPath);
+      else walkCosmetics(ctx, key, value, fieldPath);
+    },
+  );
 }
 
-function walkRows(ctx: Ctx, node: JsonNode, path: string, width: number | null, height: number | null): void {
+function walkRows(
+  ctx: Ctx,
+  node: JsonNode,
+  path: string,
+  width: number | null,
+  height: number | null,
+): void {
   if (rejectParse(ctx, node)) return;
   if (node.t !== "array") {
-    typeError(ctx, path, "an array");
+    typeError(ctx, path, "an array", node);
     return;
   }
   if (height !== null && node.items.length !== height) {
@@ -764,7 +918,7 @@ function walkRows(ctx: Ctx, node: JsonNode, path: string, width: number | null, 
       continue;
     }
     if (row.t !== "array") {
-      typeError(ctx, rowPath, "an array");
+      typeError(ctx, rowPath, "an array", row);
       table.push([]);
       continue;
     }
@@ -790,10 +944,13 @@ function walkRows(ctx: Ctx, node: JsonNode, path: string, width: number | null, 
       }
       cells.push(id);
       if (!ctx.tileWalk.has(id)) {
-        push(ctx, diag("E_BROKEN_REF", cellPath, `Reference "${id}" does not resolve in tiles.`, {
-          registry: "tiles",
-          id,
-        }));
+        push(
+          ctx,
+          diag("E_BROKEN_REF", cellPath, `Reference "${id}" does not resolve in tiles.`, {
+            registry: "tiles",
+            id,
+          }),
+        );
       }
     }
     table.push(cells);
@@ -805,19 +962,32 @@ function walkGrid(ctx: Ctx, node: JsonNode, path: string): void {
   if (!requireObject(ctx, node, path)) return;
   let width: number | null = null;
   let height: number | null = null;
-  visitFields(ctx, node, path, ["width", "height", "rows"], new Set(["width", "height", "rows"]), (key, value, fieldPath) => {
-    if (key === "width" || key === "height") {
-      const size = readInt(ctx, value, fieldPath);
-      if (size === null) return;
-      if (size < 3 || size > 32) {
-        push(ctx, diag("E_LIMIT_EXCEEDED", fieldPath, `Value ${size} is outside [3, 32].`));
+  visitFields(
+    ctx,
+    node,
+    path,
+    ["width", "height", "rows"],
+    new Set(["width", "height", "rows"]),
+    (key, value, fieldPath) => {
+      if (key === "width" || key === "height") {
+        const size = readInt(ctx, value, fieldPath);
+        if (size === null) return;
+        if (size < 3 || size > 32) {
+          push(ctx, diag("E_LIMIT_EXCEEDED", fieldPath, `Value ${size} is outside [3, 32].`));
+        }
+        if (key === "width") width = size;
+        else height = size;
+      } else {
+        walkRows(
+          ctx,
+          value,
+          fieldPath,
+          readNumberField(node, "width"),
+          readNumberField(node, "height"),
+        );
       }
-      if (key === "width") width = size;
-      else height = size;
-    } else {
-      walkRows(ctx, value, fieldPath, readNumberField(node, "width"), readNumberField(node, "height"));
-    }
-  });
+    },
+  );
   if (
     width !== null &&
     height !== null &&
@@ -847,7 +1017,10 @@ function walkMeta(ctx: Ctx, node: JsonNode, path: string): void {
       else if (key === "author") {
         const author = asString(ctx, value, fieldPath);
         if (author !== null && !AUTHOR_RE.test(author)) {
-          push(ctx, diag("E_INVALID_DEFAULT_OR_RANGE", fieldPath, `Author "${author}" is not valid.`));
+          push(
+            ctx,
+            diag("E_INVALID_DEFAULT_OR_RANGE", fieldPath, `Author "${author}" is not valid.`),
+          );
         }
       } else {
         walkTags(ctx, value, fieldPath);
@@ -859,11 +1032,14 @@ function walkMeta(ctx: Ctx, node: JsonNode, path: string): void {
 function walkTags(ctx: Ctx, node: JsonNode, path: string): void {
   if (rejectParse(ctx, node)) return;
   if (node.t !== "array") {
-    typeError(ctx, path, "an array");
+    typeError(ctx, path, "an array", node);
     return;
   }
   if (node.items.length > 8) {
-    push(ctx, diag("E_LIMIT_EXCEEDED", path, `Count ${node.items.length} is outside [0, 8].`));
+    push(
+      ctx,
+      diag("E_LIMIT_EXCEEDED", path, `Count ${node.items.length} is outside [0, 8].`),
+    );
   }
   const seen = new Set<string>();
   for (let i = 0; i < node.items.length; i++) {
@@ -916,13 +1092,29 @@ function walkPlayer(ctx: Ctx, node: JsonNode, path: string): void {
       y = coord;
     }
   });
-  if (x === undefined || y === undefined || ctx.gridWidth === undefined || ctx.gridHeight === undefined) return;
+  if (
+    x === undefined ||
+    y === undefined ||
+    ctx.gridWidth === undefined ||
+    ctx.gridHeight === undefined
+  ) {
+    return;
+  }
   if (impassable(ctx, x, y)) {
-    push(ctx, diag("E_OUT_OF_BOUNDS", path, `Cell (${x}, ${y}) is impassable.`, { kind: "impassable" }));
+    push(
+      ctx,
+      diag("E_OUT_OF_BOUNDS", path, `Cell (${x}, ${y}) is impassable.`, { kind: "impassable" }),
+    );
   }
 }
 
-function walkPatrol(ctx: Ctx, node: JsonNode, path: string, placement: JsonNode, placementPath: string): void {
+function walkPatrol(
+  ctx: Ctx,
+  node: JsonNode,
+  path: string,
+  placement: JsonNode,
+  placementPath: string,
+): void {
   if (!requireObject(ctx, node, path)) return;
   let axis: "x" | "y" | null = null;
   let min: number | null = null;
@@ -938,40 +1130,58 @@ function walkPatrol(ctx: Ctx, node: JsonNode, path: string, placement: JsonNode,
         const name = asString(ctx, value, fieldPath);
         if (name === "x" || name === "y") axis = name;
         else if (name !== null) {
-          push(ctx, diag("E_INVALID_DEFAULT_OR_RANGE", fieldPath, `Axis "${name}" is not "x" or "y".`));
+          push(
+            ctx,
+            diag("E_INVALID_DEFAULT_OR_RANGE", fieldPath, `Axis "${name}" is not "x" or "y".`),
+          );
         }
       } else if (key === "dir") {
         const dir = readInt(ctx, value, fieldPath);
         if (dir !== null && dir !== 1 && dir !== -1) {
-          push(ctx, diag("E_INVALID_DEFAULT_OR_RANGE", fieldPath, `Direction ${dir} is not 1 or -1.`));
+          push(
+            ctx,
+            diag("E_INVALID_DEFAULT_OR_RANGE", fieldPath, `Direction ${dir} is not 1 or -1.`),
+          );
         }
-      } else if (key === "min") min = readInt(ctx, value, fieldPath);
-      else max = readInt(ctx, value, fieldPath);
+      } else if (key === "max") max = readInt(ctx, value, fieldPath);
+      else min = readInt(ctx, value, fieldPath);
     },
   );
-  if (min !== null && max !== null && min > max) {
-    push(
-      ctx,
-      diag("E_INVALID_DEFAULT_OR_RANGE", joinPath(path, "min"), `Patrol min ${min} is greater than max ${max}.`),
-    );
-  }
-  if (!axis) return;
-  const limit = axis === "x" ? ctx.gridWidth : ctx.gridHeight;
+  const limit = axis ? (axis === "x" ? ctx.gridWidth : ctx.gridHeight) : undefined;
   if (limit !== undefined) {
     const maxInclusive = limit - 1;
-    if (min !== null && (min < 0 || min > maxInclusive)) {
-      push(
-        ctx,
-        diag("E_OUT_OF_BOUNDS", joinPath(path, "min"), `Coordinate ${min} is outside [0, ${maxInclusive}].`),
-      );
-    }
     if (max !== null && (max < 0 || max > maxInclusive)) {
       push(
         ctx,
-        diag("E_OUT_OF_BOUNDS", joinPath(path, "max"), `Coordinate ${max} is outside [0, ${maxInclusive}].`),
+        diag(
+          "E_OUT_OF_BOUNDS",
+          joinPath(path, "max"),
+          `Coordinate ${max} is outside [0, ${maxInclusive}].`,
+        ),
+      );
+    }
+    if (min !== null && (min < 0 || min > maxInclusive)) {
+      push(
+        ctx,
+        diag(
+          "E_OUT_OF_BOUNDS",
+          joinPath(path, "min"),
+          `Coordinate ${min} is outside [0, ${maxInclusive}].`,
+        ),
       );
     }
   }
+  if (min !== null && max !== null && min > max) {
+    push(
+      ctx,
+      diag(
+        "E_INVALID_DEFAULT_OR_RANGE",
+        joinPath(path, "min"),
+        `Patrol min ${min} is greater than max ${max}.`,
+      ),
+    );
+  }
+  if (!axis) return;
   const coord = readNumberField(placement, axis);
   if (coord === null || min === null || max === null || min > max) return;
   if (limit !== undefined && (coord < 0 || coord >= limit)) return;
@@ -1030,9 +1240,19 @@ function walkPlacement(ctx: Ctx, node: JsonNode, path: string, seen: Set<string>
       }
     },
   );
-  if (x === undefined || y === undefined || ctx.gridWidth === undefined || ctx.gridHeight === undefined) return;
+  if (
+    x === undefined ||
+    y === undefined ||
+    ctx.gridWidth === undefined ||
+    ctx.gridHeight === undefined
+  ) {
+    return;
+  }
   if (impassable(ctx, x, y)) {
-    push(ctx, diag("E_OUT_OF_BOUNDS", path, `Cell (${x}, ${y}) is impassable.`, { kind: "impassable" }));
+    push(
+      ctx,
+      diag("E_OUT_OF_BOUNDS", path, `Cell (${x}, ${y}) is impassable.`, { kind: "impassable" }),
+    );
   }
   const cell = `${x},${y}`;
   const previous = ctx.occupied.get(cell);
@@ -1050,14 +1270,21 @@ function walkInitial(ctx: Ctx, node: JsonNode, path: string): void {
   if (!requireObject(ctx, node, path)) return;
   const seen = new Set<string>();
   ctx.occupied = new Map();
-  visitFields(ctx, node, path, ["player", "entities"], new Set(["player", "entities"]), (key, value, fieldPath) => {
-    if (key === "player") walkPlayer(ctx, value, fieldPath);
-    else {
-      walkArray(ctx, value, fieldPath, 0, 64, (item, itemPath) => {
-        walkPlacement(ctx, item, itemPath, seen);
-      });
-    }
-  });
+  visitFields(
+    ctx,
+    node,
+    path,
+    ["player", "entities"],
+    new Set(["player", "entities"]),
+    (key, value, fieldPath) => {
+      if (key === "player") walkPlayer(ctx, value, fieldPath);
+      else {
+        walkArray(ctx, value, fieldPath, 0, 64, (item, itemPath) => {
+          walkPlacement(ctx, item, itemPath, seen);
+        });
+      }
+    },
+  );
 }
 
 function walkSimulation(ctx: Ctx, node: JsonNode, path: string): void {
@@ -1120,7 +1347,7 @@ function indexIdList(
   const seen = new Set<string>();
   for (const item of node.items) {
     if (item.t !== "object") continue;
-    const fields = firstMap(item);
+    const fields = uniqueMap(item);
     const idNode = fields.get(field);
     if (!idNode || idNode.t !== "string" || idNode.bad) continue;
     const id = idNode.value;
@@ -1132,7 +1359,7 @@ function indexIdList(
 
 function indexRegistries(root: JsonNode, ctx: Ctx): void {
   if (root.t !== "object") return;
-  const fields = firstMap(root);
+  const fields = uniqueMap(root);
   indexIdList(fields.get("tiles"), "id", (id, tile) => {
     const walkable = tile.get("walkable");
     ctx.tileWalk.set(id, walkable && walkable.t === "bool" ? walkable.value : true);
@@ -1146,12 +1373,18 @@ function indexRegistries(root: JsonNode, ctx: Ctx): void {
   indexIdList(fields.get("events"), "id", (id) => {
     ctx.events.add(id);
   });
+  indexIdList(fields.get("rules"), "id", (id) => {
+    ctx.rules.add(id);
+  });
+  indexIdList(fields.get("objectives"), "id", (id) => {
+    ctx.objectives.add(id);
+  });
   const initial = fields.get("initial");
   if (initial && initial.t === "object") {
-    indexIdList(firstMap(initial).get("entities"), "instanceId", () => undefined);
+    indexIdList(uniqueMap(initial).get("entities"), "instanceId", (id) => {
+      ctx.initialInstances.add(id);
+    });
   }
-  indexIdList(fields.get("rules"), "id", () => undefined);
-  indexIdList(fields.get("objectives"), "id", () => undefined);
 }
 
 export function validateGenome(root: JsonNode): ValidationError[] {
@@ -1161,6 +1394,9 @@ export function validateGenome(root: JsonNode): ValidationError[] {
     entities: new Set(),
     resources: new Set(),
     events: new Set(),
+    rules: new Set(),
+    objectives: new Set(),
+    initialInstances: new Set(),
     occupied: new Map(),
   };
   if (root.t === "error") {
@@ -1168,10 +1404,10 @@ export function validateGenome(root: JsonNode): ValidationError[] {
     return ctx.diags;
   }
   if (root.t !== "object") {
-    typeError(ctx, "", "an object");
+    typeError(ctx, "", "an object", root);
     return ctx.diags;
   }
-  // Pass 1 indexes valid registry ids and tile walkability. It emits nothing.
+  // Pass 1 indexes all 7 registries and tile walkability. It emits nothing.
   indexRegistries(root, ctx);
   const tileSeen = new Set<string>();
   const entitySeen = new Set<string>();
@@ -1184,14 +1420,24 @@ export function validateGenome(root: JsonNode): ValidationError[] {
       case "schemaVersion": {
         const version = asString(ctx, value, path);
         if (version !== null && version !== "0.1.0") {
-          push(ctx, diag("E_SCHEMA_VERSION", path, `Schema version "${version}" is not "0.1.0".`));
+          push(
+            ctx,
+            diag("E_SCHEMA_VERSION", path, `Schema version "${version}" is not "0.1.0".`),
+          );
         }
         break;
       }
       case "engineVersionRange": {
         const range = asString(ctx, value, path);
         if (range !== null && !isValidRange(range)) {
-          push(ctx, diag("E_SCHEMA_VERSION", path, `Engine version range "${range}" is not a valid v0 range.`));
+          push(
+            ctx,
+            diag(
+              "E_SCHEMA_VERSION",
+              path,
+              `Engine version range "${range}" is not a valid v0 range.`,
+            ),
+          );
         }
         break;
       }
@@ -1202,19 +1448,29 @@ export function validateGenome(root: JsonNode): ValidationError[] {
         walkGrid(ctx, value, path);
         break;
       case "tiles":
-        walkArray(ctx, value, path, 1, 32, (item, itemPath) => walkTile(ctx, item, itemPath, tileSeen));
+        walkArray(ctx, value, path, 1, 32, (item, itemPath) =>
+          walkTile(ctx, item, itemPath, tileSeen),
+        );
         break;
       case "entities":
-        walkArray(ctx, value, path, 0, 32, (item, itemPath) => walkEntityDef(ctx, item, itemPath, entitySeen));
+        walkArray(ctx, value, path, 0, 32, (item, itemPath) =>
+          walkEntityDef(ctx, item, itemPath, entitySeen),
+        );
         break;
       case "resources":
-        walkArray(ctx, value, path, 0, 16, (item, itemPath) => walkResource(ctx, item, itemPath, resourceSeen));
+        walkArray(ctx, value, path, 0, 16, (item, itemPath) =>
+          walkResource(ctx, item, itemPath, resourceSeen),
+        );
         break;
       case "events":
-        walkArray(ctx, value, path, 0, 32, (item, itemPath) => walkEvent(ctx, item, itemPath, eventSeen));
+        walkArray(ctx, value, path, 0, 32, (item, itemPath) =>
+          walkEvent(ctx, item, itemPath, eventSeen),
+        );
         break;
       case "rules":
-        walkArray(ctx, value, path, 0, 64, (item, itemPath) => walkRule(ctx, item, itemPath, ruleSeen));
+        walkArray(ctx, value, path, 0, 64, (item, itemPath) =>
+          walkRule(ctx, item, itemPath, ruleSeen),
+        );
         break;
       case "objectives":
         walkArray(ctx, value, path, 0, 16, (item, itemPath) => {
