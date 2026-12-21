@@ -184,36 +184,49 @@ const EMBEDDED_URI_SCHEMES = new Set([
   "ldaps",
 ]);
 
-function isSchemeChar(code: number): boolean {
-  return (
-    (code >= 65 && code <= 90) ||
-    (code >= 97 && code <= 122) ||
-    (code >= 48 && code <= 57) ||
-    code === 43 || // +
-    code === 45 || // -
-    code === 46 // .
-  );
-}
-
 function isAsciiAlpha(code: number): boolean {
   return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isAsciiAlphaNum(code: number): boolean {
+  return isAsciiAlpha(code) || (code >= 48 && code <= 57);
+}
+
+function isSchemePunct(code: number): boolean {
+  return code === 43 || code === 45 || code === 46;
 }
 
 function hasEmbeddedUri(value: string): boolean {
   let colon = value.indexOf(":");
   while (colon !== -1) {
-    let start = colon;
-    while (start > 0 && isSchemeChar(value.charCodeAt(start - 1))) {
-      start -= 1;
+    // 1) Any hierarchical URI (<scheme>://) anywhere in the string, without crossing punctuation runs like "..."
+    if (value.startsWith("//", colon + 1)) {
+      let start = colon;
+      while (start > 0) {
+        const prev = value.charCodeAt(start - 1);
+        if (isAsciiAlphaNum(prev)) {
+          start -= 1;
+        } else if (isSchemePunct(prev) && start >= 2 && isAsciiAlphaNum(value.charCodeAt(start - 2))) {
+          start -= 1;
+        } else {
+          break;
+        }
+      }
+      while (start < colon && !isAsciiAlpha(value.charCodeAt(start))) {
+        start += 1;
+      }
+      if (start < colon && isAsciiAlpha(value.charCodeAt(start))) return true;
     }
-    while (start < colon && !isAsciiAlpha(value.charCodeAt(start))) {
-      const code = value.charCodeAt(start);
-      if (code === 43 || code === 45 || code === 46) start += 1;
-      else break;
+    // 2) Known URI schemes (hierarchical or non-hierarchical) immediately preceding ':'
+    let alphaStart = colon;
+    while (alphaStart > 0 && isAsciiAlpha(value.charCodeAt(alphaStart - 1))) {
+      alphaStart -= 1;
     }
-    if (start < colon && isAsciiAlpha(value.charCodeAt(start))) {
-      if (value.startsWith("//", colon + 1)) return true;
-      const scheme = asciiLower(value.slice(start, colon));
+    if (
+      alphaStart < colon &&
+      (alphaStart === 0 || !isAsciiAlphaNum(value.charCodeAt(alphaStart - 1)))
+    ) {
+      const scheme = asciiLower(value.slice(alphaStart, colon));
       if (EMBEDDED_URI_SCHEMES.has(scheme)) return true;
     }
     colon = value.indexOf(":", colon + 1);
@@ -278,6 +291,32 @@ function pushParse(
   push(ctx, diag(error.code, error.path, error.message));
 }
 
+const ARRAY_INDEX_RE = /^(0|[1-9][0-9]*)$/;
+
+function unescapePointerToken(token: string): string {
+  return token.replace(/~1/g, "/").replace(/~0/g, "~");
+}
+
+function compareCanonicalPointer(a: string, b: string): number {
+  if (a === b) return 0;
+  const partsA = a === "" ? [] : a.slice(1).split("/");
+  const partsB = b === "" ? [] : b.slice(1).split("/");
+  const len = Math.min(partsA.length, partsB.length);
+  for (let i = 0; i < len; i++) {
+    const sa = partsA[i]!;
+    const sb = partsB[i]!;
+    if (sa === sb) continue;
+    if (ARRAY_INDEX_RE.test(sa) && ARRAY_INDEX_RE.test(sb)) {
+      const diff = Number(sa) - Number(sb);
+      if (diff !== 0) return diff;
+      continue;
+    }
+    const cmp = compareUtf16(unescapePointerToken(sa), unescapePointerToken(sb));
+    if (cmp !== 0) return cmp;
+  }
+  return partsA.length - partsB.length;
+}
+
 function collectDepthDiagnostics(node: JsonNode, out: ValidationError[]): void {
   if (node.t === "error") {
     if (node.diagnostic.code === "E_MAX_DEPTH") {
@@ -297,13 +336,8 @@ function collectDepthDiagnostics(node: JsonNode, out: ValidationError[]): void {
     if (group.extra > 0) {
       const dupErrors: ValidationError[] = [];
       for (const val of group.values) collectDepthDiagnostics(val, dupErrors);
-      dupErrors.sort((a, b) => compareUtf16(a.path, b.path));
-      const seenPaths = new Set<string>();
-      for (const err of dupErrors) {
-        if (seenPaths.has(err.path)) continue;
-        seenPaths.add(err.path);
-        out.push(err);
-      }
+      dupErrors.sort((a, b) => compareCanonicalPointer(a.path, b.path));
+      for (const err of dupErrors) out.push(err);
       continue;
     }
     collectDepthDiagnostics(group.value, out);
@@ -317,13 +351,8 @@ function collectDepthErrors(ctx: Ctx, node: JsonNode): void {
 function collectDuplicateDepthErrors(ctx: Ctx, group: KeyGroup): void {
   const dupErrors: ValidationError[] = [];
   for (const val of group.values) collectDepthDiagnostics(val, dupErrors);
-  dupErrors.sort((a, b) => compareUtf16(a.path, b.path));
-  const seenPaths = new Set<string>();
-  for (const err of dupErrors) {
-    if (seenPaths.has(err.path)) continue;
-    seenPaths.add(err.path);
-    push(ctx, err);
-  }
+  dupErrors.sort((a, b) => compareCanonicalPointer(a.path, b.path));
+  for (const err of dupErrors) push(ctx, err);
 }
 
 function typeError(ctx: Ctx, path: string, expected: string, node: JsonNode): void {

@@ -1530,3 +1530,63 @@ describe("codex round-3 regression coverage (B1, B2, B3)", () => {
     }
   });
 });
+
+describe("codex round-4 regression coverage", () => {
+  it("preserves multiplicity and numeric array index order for duplicate-key E_MAX_DEPTH", () => {
+    const deep = "[[[[[[[[[[[[]]]]]]]]]]]]"; // depth 12 inside meta (level 2) => hits depth 13
+    const base = JSON.stringify(minimal());
+    const bothDeep = base.replace(
+      '"meta":{"title":"T","summary":"S"}',
+      `"meta":${deep},"meta":${deep}`,
+    );
+    const bothRes = parseText(bothDeep);
+    expect(bothRes.ok).toBe(false);
+    if (!bothRes.ok) {
+      const depthDiags = bothRes.diagnostics.filter((d) => d.code === "E_MAX_DEPTH");
+      expect(depthDiags).toHaveLength(2);
+    }
+
+    // Array indices 2 and 10 under duplicate meta key: index 2 must precede index 10
+    const deep11 = "[[[[[[[[[[[]]]]]]]]]]]";
+    const arrWith2 = `[0,0,${deep11}]`;
+    const arrWith10 = `[0,0,0,0,0,0,0,0,0,0,${deep11}]`;
+    const permA = base.replace(
+      '"meta":{"title":"T","summary":"S"}',
+      `"meta":${arrWith10},"meta":${arrWith2}`,
+    );
+    const permB = base.replace(
+      '"meta":{"title":"T","summary":"S"}',
+      `"meta":${arrWith2},"meta":${arrWith10}`,
+    );
+    const resA = parseText(permA);
+    const resB = parseText(permB);
+    expect(resA.ok).toBe(false);
+    expect(resB.ok).toBe(false);
+    if (!resA.ok && !resB.ok) {
+      expect(view(resA.diagnostics)).toEqual(view(resB.diagnostics));
+      const depthPaths = resA.diagnostics.filter((d) => d.code === "E_MAX_DEPTH").map((d) => d.path);
+      expect(depthPaths).toHaveLength(2);
+      expect(depthPaths[0]?.startsWith("/meta/2/")).toBe(true);
+      expect(depthPaths[1]?.startsWith("/meta/10/")).toBe(true);
+    }
+  });
+
+  it("rejects punctuation-adjacent embedded URLs after prose or digits", () => {
+    for (const prose of [
+      "Read more...mailto:a@example.invalid",
+      "Try this...javascript: alert(1)",
+      "See 1...https://example.invalid",
+      "See 1...custom+v2://example.invalid",
+    ]) {
+      const doc = minimal();
+      (doc.meta as { summary: string }).summary = prose;
+      const res = parseValue(doc);
+      expect(res.ok, prose).toBe(false);
+      if (!res.ok) {
+        expect(res.diagnostics).toEqual([
+          expect.objectContaining({ code: "E_FORBIDDEN_CONSTRUCT", path: "/meta/summary" }),
+        ]);
+      }
+    }
+  });
+});
