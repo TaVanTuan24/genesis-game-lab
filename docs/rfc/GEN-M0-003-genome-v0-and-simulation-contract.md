@@ -29,10 +29,18 @@ A Genome v0 document is one JSON value. It describes a grid puzzle. It is not a 
 
 | Field | Type | Required | Rule |
 | --- | --- | --- | --- |
-| `schemaVersion` | string | yes | Exactly `"0.1.0"`. Any other value, including `"0.1.1"` and `"0.2.0"`, is `E_SCHEMA_VERSION`. |
+| `schemaVersion` | string | yes | Exactly `"0.1.0"`. If the key is present and its value parsed, every other value is `E_SCHEMA_VERSION`, including another string such as `"0.1.1"` or `"0.2.0"` and a value of another JSON type such as `42`, `null`, `{}`, `[]`, or `true` (see the precedence note below). |
 | `engineVersionRange` | string | yes | A semver range in the grammar below. A malformed range is `E_SCHEMA_VERSION`. |
 
 `schemaVersion` names this document shape. It is not itself a range.
+
+**`schemaVersion` diagnostic precedence (M1-001 R1).** When `schemaVersion` is present and its value parsed successfully, a wrong JSON type or an unsupported value (anything other than the string `"0.1.0"`) is `E_SCHEMA_VERSION` at `/schemaVersion`. For this field only, that takes precedence over the general wrong-type rule of section 1.7, which would otherwise give `E_INVALID_DEFAULT_OR_RANGE`. These cases keep their own diagnostics:
+
+- **Missing.** An absent `schemaVersion` is a missing required field: `E_INVALID_DEFAULT_OR_RANGE` at `/schemaVersion`, as section 1.7 specifies for missing required fields.
+- **Parse error on the value.** The parse diagnostic is kept: a non-integer or otherwise malformed number such as `1.5`, a string with a control character or an unpaired surrogate, or a value that is itself past the depth cap.
+- **Forbidden string.** A string value that is a forbidden construct under section 1.3, such as `"https://example.com"` or `"/etc"`, stays `E_FORBIDDEN_CONSTRUCT` at `/schemaVersion`.
+- **Duplicate key.** A duplicated `schemaVersion` key is `E_DUPLICATE_ID` at `/schemaVersion`; the duplicated values are not schema-checked, as for other duplicated keys.
+- **Depth inside a wrong-type container.** If the wrong-type value is an object or array that contains a value past the depth cap, `E_SCHEMA_VERSION` at `/schemaVersion` is reported together with each `E_MAX_DEPTH` inside it.
 
 #### Engine-range grammar
 
@@ -122,7 +130,35 @@ Unknown keys are rejected. Every object is a closed schema (`additionalPropertie
 
 `eval`, `function`, `script`, `bytecode`, `command`, `shell`, `callbackUrl`, `webhook`, `url`, `href`, `endpoint`, `path`, `file`, `filename`, `filepath`, `module`, `require`, `import`, `exec`, `spawn`, `child_process`.
 
-**Forbidden string values.** Any other string that matches a URI scheme prefix (`^[A-Za-z][A-Za-z0-9+.-]*:`), contains `../`, or begins with `/`, `./`, or `\` is `E_FORBIDDEN_CONSTRUCT` at that string's pointer. Cosmetic prose must not carry a URL. The invalid fixture puts `https://webhook.invalid/genesis-hook` under the forbidden key `callbackUrl`. That host is not a real endpoint. The `.invalid` top-level domain does not resolve, and the key is rejected before the value is scanned. That value is not a second error.
+**Forbidden string values.** Any other string that matches a URI scheme prefix (`^[A-Za-z][A-Za-z0-9+.-]*:`), contains `../`, or begins with `/`, `./`, or `\` is `E_FORBIDDEN_CONSTRUCT` at that string's pointer. Cosmetic prose must not carry a URL.
+
+**Embedded URI policy (v0 static heuristic, no I/O).** The forbidden-string check is a static text heuristic over the string value. It never opens, resolves, or fetches anything. It is deliberately narrower than RFC 3986 and does not claim to detect every theoretically valid URI, in particular not every empty-path form written in the middle of prose. A string is `E_FORBIDDEN_CONSTRUCT` when any of these holds:
+
+1. **Scheme at the start.** The string matches `^[A-Za-z][A-Za-z0-9+.-]*:`.
+2. **Embedded form with a payload.** Anywhere in the string, a colon is followed by `//`, or by a character that is not whitespace, and the run of ASCII letters, digits, `+`, `-`, and `.` immediately before the colon contains at least one ASCII letter. Here "whitespace" is any Unicode whitespace character.
+3. **Embedded explicit scheme without a payload.** Anywhere in the string, a colon is at the end of the string or is followed by whitespace, and either
+   - the run of ASCII letters immediately before the colon, lowercased, is one of the known schemes `http`, `https`, `ftp`, `ftps`, `file`, `data`, `mailto`, `javascript`, `vbscript`, `tel`, `sms`, `urn`, `ws`, `wss`, `blob`, `about`, `irc`, `ssh`, `git`, `magnet`, `geo`, `sip`, `sips`, `xmpp`, `ldap`, `ldaps`, `news`, `nntp`, `did`, and that run is at the start of the string or is preceded by a character that is not an ASCII letter or digit; or
+   - the run of ASCII letters, digits, `+`, `-`, and `.` immediately before the colon starts with an ASCII letter and contains `+` (for example `custom+1:`).
+4. **Path form.** The string contains `../`, or begins with `/`, `./`, or `\`.
+
+A word followed by a colon inside prose is not treated as a URI just because of the colon. Prose such as `"Final score: 42"` stays valid.
+
+| String | Result | Why |
+| --- | --- | --- |
+| `"https://example.com/hook"` | rejected | scheme at the start (rule 1) |
+| `"sftp:"`, `"mailto:"` | rejected | scheme at the start (rule 1) |
+| `"Note: remember this"` | rejected | the first word plus colon matches the anchored scheme regex (rule 1) |
+| `"See about:blank"` | rejected | embedded `<scheme>:<non-whitespace>` (rule 2) |
+| `"See ftp://host"` | rejected | embedded `<scheme>://` (rule 2) |
+| `"See mailto:"`, `"See https: example"`, `"See data:"`, `"See javascript: alert(1)"` | rejected | known scheme, empty path or followed by whitespace (rule 3) |
+| `"custom+1:"`, `"See custom+1:"` | rejected | scheme starting with a letter and containing `+` (rule 1 or 3) |
+| `"Final score: 42"` | accepted | ordinary prose colon; `score` is not a known scheme and carries no payload |
+| `"Bonus +HP: restore health."` | accepted | the `+` comes before `HP`, so the token does not start with a letter |
+| `"Reach the exit: collect all beacons."` | accepted | ordinary prose colon |
+| `"See sftp:"`, `"See webcal:"`, `"See custom-1:"` | accepted | unknown scheme in the middle, empty path or followed by whitespace; outside this heuristic |
+| `"Chapter 2: intro"`, `"Level 3: done"`, `"Time 10:30"` | accepted | no scheme token with a letter before the colon |
+
+The invalid fixture puts `https://webhook.invalid/genesis-hook` under the forbidden key `callbackUrl`. That host is not a real endpoint. The `.invalid` top-level domain does not resolve, and the key is rejected before the value is scanned. That value is not a second error.
 
 Control characters in strings are `E_INVALID_DEFAULT_OR_RANGE`.
 
@@ -292,7 +328,7 @@ Required keys: `schemaVersion`, `engineVersionRange`, `meta`, `grid`, `tiles`, `
 
 #### `meta`
 
-Required: `title` (1 to 80 characters), `summary` (1 to 400). Optional: `author` matching `^[a-z0-9][a-z0-9_-]{0,63}$`, `tags` of strings matching `^[a-z0-9-]{1,24}$` with no duplicates.
+Required: `title` (1 to 80 characters), `summary` (1 to 400). Here and for the other prose fields, "characters" means Unicode code points (see "Character counting" below). Optional: `author` matching `^[a-z0-9][a-z0-9_-]{0,63}$`, `tags` of strings matching `^[a-z0-9-]{1,24}$` with no duplicates.
 
 #### `grid`
 
@@ -307,6 +343,8 @@ Entity definitions use the same cosmetic fields plus `blocksPlayer`. They do not
 Resources require `id` and `initial`, and may include the cosmetic fields plus `min`, `max`, and `clamp`.
 
 Events require `id` and may include `displayName` and `description`.
+
+**Character counting.** The cosmetic prose fields `meta.title`, `meta.summary`, `displayName`, and `description` count Unicode code points, so one supplementary character such as U+1F600 counts as 1. `glyph` counts UTF-16 code units, so the same character counts as 2 toward its limit of 1 to 4.
 
 #### Rule, objective, simulation, initial state
 
@@ -339,7 +377,7 @@ A static error is one JSON object:
 | --- | --- |
 | `E_SIZE_LIMIT` | UTF-8 byte length is greater than `65536`. |
 | `E_MAX_DEPTH` | Nesting depth is greater than `12`. |
-| `E_SCHEMA_VERSION` | `schemaVersion` is not `"0.1.0"`, or `engineVersionRange` is not in the v0 grammar, or the range bounds are not strictly increasing. |
+| `E_SCHEMA_VERSION` | A present `schemaVersion` whose value parsed is not the string `"0.1.0"`, whether it is another string or another JSON type (precedence in section 1.1), or `engineVersionRange` is not in the v0 grammar, or the range bounds are not strictly increasing. |
 | `E_UNKNOWN_FIELD` | The key is not in the closed schema for that object. |
 | `E_FORBIDDEN_CONSTRUCT` | Forbidden key or forbidden string value. |
 | `E_INVALID_ID` | The id fails the regex and does not use a reserved prefix. |
@@ -349,7 +387,7 @@ A static error is one JSON object:
 | `E_BROKEN_REF` | A reference does not resolve. |
 | `E_OUT_OF_BOUNDS` | Coordinate, row shape, or impassable placement. |
 | `E_LIMIT_EXCEEDED` | A collection or a dimension exceeds the table in section 1.2. |
-| `E_INVALID_DEFAULT_OR_RANGE` | Wrong JSON type, missing required field, non-integer, bad enum, value outside a numeric range, `min > max`, or initial resource outside `[min, max]`. |
+| `E_INVALID_DEFAULT_OR_RANGE` | Wrong JSON type, missing required field, non-integer, bad enum, value outside a numeric range, `min > max`, or initial resource outside `[min, max]`. Exception: a present `schemaVersion` with the wrong JSON type is `E_SCHEMA_VERSION` (section 1.1); a missing `schemaVersion` is still `E_INVALID_DEFAULT_OR_RANGE`. |
 | `E_STACK_CONFLICT` | Two initial entity instances share a cell. |
 
 Simulation errors are not static validation errors. They are specified in section 3.4:

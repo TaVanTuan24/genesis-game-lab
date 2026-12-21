@@ -1742,3 +1742,105 @@ describe("unicode cosmetic length boundaries", () => {
     expect(parseValue(plusDoc).ok).toBe(true);
   });
 });
+
+describe("M1-001 R1: schemaVersion precedence and documented URI policy", () => {
+  function beaconWith(versionJson: string | null): string {
+    const beacon = JSON.parse(load("01-beacon-relay.json")) as Record<string, unknown>;
+    if (versionJson === null) {
+      delete beacon.schemaVersion;
+      return JSON.stringify(beacon);
+    }
+    beacon.schemaVersion = "@@PLACEHOLDER@@";
+    return JSON.stringify(beacon).replace('"@@PLACEHOLDER@@"', versionJson);
+  }
+
+  function codes(text: string): Array<[string, string]> {
+    const result = parseText(text);
+    if (result.ok) return [];
+    return result.diagnostics.map((d) => [d.code, d.path]);
+  }
+
+  it("reports E_SCHEMA_VERSION for a present schemaVersion with the wrong JSON type", () => {
+    for (const versionJson of ["42", "null", "{}", "[]", "true", "false"]) {
+      expect(codes(beaconWith(versionJson)), "Beacon Relay " + versionJson).toEqual([
+        ["E_SCHEMA_VERSION", "/schemaVersion"],
+      ]);
+      const doc = minimal();
+      const text = JSON.stringify({ ...doc, schemaVersion: "@@PLACEHOLDER@@" }).replace(
+        '"@@PLACEHOLDER@@"',
+        versionJson,
+      );
+      expect(codes(text), "minimal " + versionJson).toEqual([["E_SCHEMA_VERSION", "/schemaVersion"]]);
+    }
+  });
+
+  it("reports E_SCHEMA_VERSION for unsupported schemaVersion strings", () => {
+    for (const version of ["0.2.0", "1.0.0", "", "0.1.1", "0.1.0 "]) {
+      expect(codes(beaconWith(JSON.stringify(version))), version).toEqual([
+        ["E_SCHEMA_VERSION", "/schemaVersion"],
+      ]);
+    }
+  });
+
+  it("accepts schemaVersion '0.1.0' and reports a missing schemaVersion as a missing required field", () => {
+    expect(parseText(beaconWith('"0.1.0"')).ok).toBe(true);
+    expect(codes(beaconWith(null))).toEqual([["E_INVALID_DEFAULT_OR_RANGE", "/schemaVersion"]]);
+  });
+
+  it("keeps parse-error and forbidden-construct diagnostics on schemaVersion", () => {
+    expect(codes(beaconWith("1.5"))).toEqual([["E_INVALID_DEFAULT_OR_RANGE", "/schemaVersion"]]);
+    expect(codes(beaconWith('"a\\u0001b"'))).toEqual([["E_INVALID_DEFAULT_OR_RANGE", "/schemaVersion"]]);
+    expect(codes(beaconWith('"https://example.com"'))).toEqual([
+      ["E_FORBIDDEN_CONSTRUCT", "/schemaVersion"],
+    ]);
+    expect(codes(beaconWith('"/etc"'))).toEqual([["E_FORBIDDEN_CONSTRUCT", "/schemaVersion"]]);
+    const deep = '{"a":' + '{"b":'.repeat(13) + "1" + "}".repeat(14);
+    const deepCodes = codes(beaconWith(deep));
+    expect(deepCodes[0]).toEqual(["E_SCHEMA_VERSION", "/schemaVersion"]);
+    expect(deepCodes.slice(1).map((c) => c[0])).toEqual(["E_MAX_DEPTH"]);
+    expect(deepCodes[1]?.[1].startsWith("/schemaVersion/")).toBe(true);
+  });
+
+  function summaryCodes(summary: string): Array<[string, string]> {
+    const doc = minimal();
+    (doc.meta as { summary: string }).summary = summary;
+    return codes(JSON.stringify(doc));
+  }
+
+  it("rejects the documented embedded-URI forms", () => {
+    const rejected = [
+      "https://example.com/hook",
+      "sftp:",
+      "mailto:",
+      "Note: remember this",
+      "See about:blank",
+      "See ftp://host",
+      "See mailto:",
+      "See https: example",
+      "See data:",
+      "See javascript: alert(1)",
+      "custom+1:",
+      "See custom+1:",
+    ];
+    for (const sample of rejected) {
+      expect(summaryCodes(sample), sample).toEqual([["E_FORBIDDEN_CONSTRUCT", "/meta/summary"]]);
+    }
+  });
+
+  it("accepts ordinary prose colons under the documented embedded-URI heuristic", () => {
+    const accepted = [
+      "Final score: 42",
+      "Bonus +HP: restore health.",
+      "Reach the exit: collect all beacons.",
+      "See sftp:",
+      "See webcal:",
+      "See custom-1:",
+      "Chapter 2: intro",
+      "Level 3: done",
+      "Time 10:30",
+    ];
+    for (const sample of accepted) {
+      expect(summaryCodes(sample), sample).toEqual([]);
+    }
+  });
+});

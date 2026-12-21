@@ -1595,13 +1595,30 @@ export function validateGenome(root: JsonNode): ValidationError[] {
   visitFields(ctx, root, "", ROOT_FIELDS, ROOT_ALLOWED, (key, value, path) => {
     switch (key) {
       case "schemaVersion": {
-        const version = asString(ctx, value, path);
-        if (version !== null && version !== "0.1.0") {
-          push(
-            ctx,
-            diag("E_SCHEMA_VERSION", path, `Schema version "${version}" is not "0.1.0".`),
-          );
+        // Precedence (RFC sections 1.1 and 1.7): a present schemaVersion that parsed
+        // cleanly but has the wrong JSON type or an unsupported value is
+        // E_SCHEMA_VERSION. Parse errors on the value (bad string, non-integer
+        // number, depth overflow) and forbidden strings keep their own codes.
+        if (rejectParse(ctx, value)) break;
+        if (value.t === "string") {
+          const version = asString(ctx, value, path);
+          if (version !== null && version !== "0.1.0") {
+            push(
+              ctx,
+              diag("E_SCHEMA_VERSION", path, `Schema version "${version}" is not "0.1.0".`),
+            );
+          }
+          break;
         }
+        push(
+          ctx,
+          diag(
+            "E_SCHEMA_VERSION",
+            path,
+            `Schema version must be the string "0.1.0", got ${describeNode(value)}.`,
+          ),
+        );
+        if (value.t === "array" || value.t === "object") collectDepthErrors(ctx, value);
         break;
       }
       case "engineVersionRange": {
