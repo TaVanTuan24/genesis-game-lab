@@ -1626,3 +1626,56 @@ describe("codex round-5 regression coverage", () => {
     }
   });
 });
+
+describe("codex round-6 regression coverage", () => {
+  it("maintains strict transitive ordering across mixed array-index and object-key duplicates", () => {
+    const deep11 = "[[[[[[[[[[[]]]]]]]]]]]";
+    const base = JSON.stringify(minimal());
+    const idx2 = `[0,0,${deep11}]`;
+    const idx10 = `[0,0,0,0,0,0,0,0,0,0,${deep11}]`;
+    const key15 = `{"15":${deep11}}`;
+
+    const permA = base.replace(
+      '"meta":{"title":"T","summary":"S"}',
+      `"meta":${idx10},"meta":${key15},"meta":${idx2}`,
+    );
+    const permB = base.replace(
+      '"meta":{"title":"T","summary":"S"}',
+      `"meta":${idx2},"meta":${idx10},"meta":${key15}`,
+    );
+    const permC = base.replace(
+      '"meta":{"title":"T","summary":"S"}',
+      `"meta":${key15},"meta":${idx2},"meta":${idx10}`,
+    );
+
+    const resA = parseText(permA);
+    const resB = parseText(permB);
+    const resC = parseText(permC);
+    expect(resA.ok).toBe(false);
+    expect(resB.ok).toBe(false);
+    expect(resC.ok).toBe(false);
+    if (!resA.ok && !resB.ok && !resC.ok) {
+      expect(view(resA.diagnostics)).toEqual(view(resB.diagnostics));
+      expect(view(resB.diagnostics)).toEqual(view(resC.diagnostics));
+      const depthPaths = resA.diagnostics.filter((d) => d.code === "E_MAX_DEPTH").map((d) => d.path);
+      expect(depthPaths).toHaveLength(3);
+      expect(depthPaths[0]?.startsWith("/meta/2/")).toBe(true);
+      expect(depthPaths[1]?.startsWith("/meta/10/")).toBe(true);
+      expect(depthPaths[2]?.startsWith("/meta/15/")).toBe(true);
+    }
+  });
+
+  it("rejects arbitrary embedded non-hierarchical URI schemes like news: and did:", () => {
+    for (const prose of ["See news:comp.lang.javascript", "See did:example:123"]) {
+      const doc = minimal();
+      (doc.meta as { summary: string }).summary = prose;
+      const res = parseValue(doc);
+      expect(res.ok, prose).toBe(false);
+      if (!res.ok) {
+        expect(res.diagnostics).toEqual([
+          expect.objectContaining({ code: "E_FORBIDDEN_CONSTRUCT", path: "/meta/summary" }),
+        ]);
+      }
+    }
+  });
+});

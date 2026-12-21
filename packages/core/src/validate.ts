@@ -155,34 +155,7 @@ function isForbiddenKey(key: string): boolean {
   return FORBIDDEN_KEYS.has(asciiLower(key));
 }
 
-const EMBEDDED_URI_SCHEMES = new Set([
-  "http",
-  "https",
-  "ftp",
-  "ftps",
-  "file",
-  "data",
-  "mailto",
-  "javascript",
-  "vbscript",
-  "tel",
-  "sms",
-  "urn",
-  "ws",
-  "wss",
-  "blob",
-  "about",
-  "irc",
-  "ssh",
-  "git",
-  "magnet",
-  "geo",
-  "sip",
-  "sips",
-  "xmpp",
-  "ldap",
-  "ldaps",
-]);
+const WHITESPACE_TOLERANT_SCHEMES = new Set(["javascript", "vbscript", "data"]);
 
 function isAsciiAlpha(code: number): boolean {
   return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
@@ -199,10 +172,11 @@ function isSchemePunct(code: number): boolean {
 function hasEmbeddedUri(value: string): boolean {
   let colon = value.indexOf(":");
   while (colon !== -1) {
-    // 1) Any hierarchical URI (<scheme>://) anywhere in the string:
-    //    the [A-Za-z0-9+.-]* run immediately before "://" contains a valid
-    //    [A-Za-z][A-Za-z0-9+.-]*:// suffix iff it contains at least one ASCII letter.
-    if (value.startsWith("//", colon + 1)) {
+    // 1) Any RFC 3986 URI (<scheme>://<rest> or <scheme>:<non-whitespace>) anywhere in the string:
+    //    the [A-Za-z0-9+.-]* run immediately before ':' contains a valid
+    //    [A-Za-z][A-Za-z0-9+.-]*: suffix iff it contains at least one ASCII letter.
+    const next = colon + 1 < value.length ? value.charCodeAt(colon + 1) : -1;
+    if (value.startsWith("//", colon + 1) || (next !== -1 && next > 32)) {
       let pos = colon - 1;
       let sawAlpha = false;
       while (pos >= 0) {
@@ -219,7 +193,7 @@ function hasEmbeddedUri(value: string): boolean {
       }
       if (sawAlpha) return true;
     }
-    // 2) Known URI schemes (hierarchical or non-hierarchical) immediately preceding ':'
+    // 2) Dangerous schemes even when followed by whitespace (e.g. "javascript: alert(1)")
     let alphaStart = colon;
     while (alphaStart > 0 && isAsciiAlpha(value.charCodeAt(alphaStart - 1))) {
       alphaStart -= 1;
@@ -229,7 +203,7 @@ function hasEmbeddedUri(value: string): boolean {
       (alphaStart === 0 || !isAsciiAlphaNum(value.charCodeAt(alphaStart - 1)))
     ) {
       const scheme = asciiLower(value.slice(alphaStart, colon));
-      if (EMBEDDED_URI_SCHEMES.has(scheme)) return true;
+      if (WHITESPACE_TOLERANT_SCHEMES.has(scheme)) return true;
     }
     colon = value.indexOf(":", colon + 1);
   }
@@ -305,13 +279,12 @@ function comparePathSegs(a: readonly PathSeg[], b: readonly PathSeg[]): number {
   for (let i = 0; i < len; i++) {
     const sa = a[i]!;
     const sb = b[i]!;
+    if (sa.kind !== sb.kind) return sa.kind === "index" ? -1 : 1;
     if (sa.kind === "index" && sb.kind === "index") {
       if (sa.index !== sb.index) return sa.index - sb.index;
       continue;
     }
-    const ta = sa.kind === "key" ? sa.key : String(sa.index);
-    const tb = sb.kind === "key" ? sb.key : String(sb.index);
-    const cmp = compareUtf16(ta, tb);
+    const cmp = compareUtf16((sa as { key: string }).key, (sb as { key: string }).key);
     if (cmp !== 0) return cmp;
   }
   return a.length - b.length;
