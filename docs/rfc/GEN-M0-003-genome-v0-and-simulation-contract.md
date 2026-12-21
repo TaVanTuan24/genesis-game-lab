@@ -397,7 +397,7 @@ grid.rows[2][1] = "beacon"     -> declared later in tiles[2].id
 
 Pass 1 indexes `tiles` before pass 2 visits `grid`, so these forward references resolve and the document is valid.
 
-**Key-order invariance.** Reordering the top-level JSON keys of a Genome v0 document does not change its validity, and it does not change the diagnostic list or the order of that list. This holds for valid documents and for invalid documents. Moving `tiles` ahead of `grid`, or moving the root key `callbackUrl` of the invalid fixture to the end of the file, yields exactly the same result as the authored order. Inside an object, reordering keys has the same property, because pass 2 sorts keys. Array order is not a key order: reordering array elements may change which duplicate is reported as later and changes `contentHash`, but not validity by itself.
+**Key-order invariance.** Reordering the top-level JSON keys of a Genome v0 document does not change its validity, and it does not change the diagnostic list or the order of that list. This holds for valid documents and for invalid documents. Moving `tiles` ahead of `grid`, or moving the root key `callbackUrl` of the invalid fixture to the end of the file, yields exactly the same result as the authored order. Inside an object, reordering keys has the same property, because pass 2 sorts keys. Array order is not a key order and is not covered by this statement. Reordering the elements of a registry array may change which duplicate is reported as later, and reordering `grid.rows`, the cells inside a row, or `initial.entities` may change placement checks such as walkability or stacking. Any array reordering may change `contentHash`.
 
 Message templates used by the invalid fixture:
 

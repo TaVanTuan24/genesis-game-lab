@@ -434,7 +434,7 @@ The file is JSON. It is not a legal Genome v0 document. No validator in this rep
 
 ### Setup
 
-- Grid 1 by 1, tile `floor`, player at `(0, 0)`, no entities. Seed `1`. No rule draws the PRNG.
+- Grid 3 by 3 (the minimum grid size in RFC section 1.2), every cell `floor`, player at `(0, 0)`, no entities. Seed `1`. No rule draws the PRNG.
 - Resources: `hits`, `initial` `0`, default `min`, `max`, and `clamp`.
 - Events: `ping`.
 - `simulation.maxTurns` `10`, `simulation.maxEventsPerStep` `3`, default `lose_before_win`.
@@ -463,7 +463,7 @@ Initial state: `turn = 0`, `hits = 0`, `spentRuleIds = []`. Action: `interact`, 
 
 ### Normative timing: mark spent before the first effect
 
-| Dispatch | Envelope | `d` after dispatch | What happens | `hits` | `spentRuleIds` |
+| Dispatch | Envelope | `d` at dispatch start | What happens | `hits` | `spentRuleIds` |
 | --- | --- | --- | --- | --- | --- |
 | #1 | `on_player_interact` | 1 | `ping_on_interact` matches and emits `ping`. `d = 1 < 3`, so `ping` is enqueued and drained immediately. | 0 | `[]` |
 | #2 | `ping` | 2 | `ping_echo` matches `on_event ping`, is not spent, and has no conditions, so all conditions pass. It is marked spent **before effect #1**. Effect #1 `modify_resource(hits, +1)`: `hits` `0 -> 1`. Effect #2 emits `ping`. `d = 2 < 3`, so `ping` is enqueued and drained immediately. | 1 | `["ping_echo"]` |
@@ -479,7 +479,7 @@ The third envelope is the point to check: a dispatch whose rules are all skipped
 
 Same setup, but `ping_echo` is marked spent only after its last effect.
 
-| Dispatch | Envelope | `d` after dispatch | What happens | `hits` | `spentRuleIds` |
+| Dispatch | Envelope | `d` at dispatch start | What happens | `hits` | `spentRuleIds` |
 | --- | --- | --- | --- | --- | --- |
 | #1 | `on_player_interact` | 1 | `ping_on_interact` emits `ping`, drained immediately. | 0 | `[]` |
 | #2 | `ping` | 2 | `ping_echo` is not spent. `hits` `0 -> 1`. It emits `ping`, drained immediately **while `ping_echo` is still not spent**, because its effect list has not ended. | 1 | `[]` |
@@ -497,7 +497,7 @@ The two timings give different `hits` and different `cascadeTruncated` for the s
 
 ### Setup
 
-- Grid 1 by 1, tile `floor`, player at `(0, 0)`, no entities. Seed `1`. No rule draws the PRNG.
+- Grid 3 by 3 (the minimum grid size in RFC section 1.2), every cell `floor`, player at `(0, 0)`, no entities. Seed `1`. No rule draws the PRNG.
 - Resources: `hits`, `initial` `0`; `goal_flag`, `initial` `0`. Both use default bounds. `goal_flag` is an ordinary integer resource; v0 has no boolean flags.
 - Events: `check`.
 - `simulation.maxTurns` `10`, default `maxEventsPerStep` `32`. Objectives: none.
