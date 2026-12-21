@@ -161,7 +161,7 @@ Uniqueness is per registry. The same string may appear in two different registri
 | objectives | `objectives[].id` |
 | initial instances | `initial.entities[].instanceId` |
 
-A reserved id is not inserted into its registry. Later references to it are `E_BROKEN_REF`.
+A reserved id is not inserted into its registry. Later references to it are `E_BROKEN_REF`. All registries are built by the pre-index pass in section 1.7 before any reference is checked, so a reference does not depend on whether its declaration appears before or after it in the file.
 
 #### References that must resolve
 
@@ -360,11 +360,44 @@ Simulation errors are not static validation errors. They are specified in sectio
 | `E_SIM_INVALID_ACTION` | The action is not in `legalActions(genome, state)`. |
 | `E_SIM_INVALID_SEED` | `initialState` was given a seed outside the `uint32` range. |
 
-#### Walk order
+#### Two passes: pre-index, then canonical diagnostic walk
 
 Errors are collected, not stopped at the first fault, except for size (no parse) and for a value that is the wrong JSON type or past the depth cap (that value is not entered).
 
-Errors are reported in one walk. There is not a structural pass followed by a reference pass. Object keys are visited in ascending UTF-16 code-unit order, not in source order. Array elements are visited in index order. `op` is resolved before the other keys of a trigger, condition, or effect. The invalid fixture deliberately places `tiles` before `callbackUrl` in the file. The canonical order still visits `/callbackUrl` first. The same walk visits `initial` before `rules`, so `/initial/player/x` is reported before either `/rules/0/effects` error.
+Static validation runs two passes over the parsed document. The size check and the depth check run before both passes.
+
+**Pass 1 — pre-index (no diagnostics).** Pass 1 scans every registry declaration and builds the seven registries of section 1.4: `tiles`, `entities`, `resources`, `events`, `rules`, `objectives`, and `initial.entities` (`instanceId`). It emits no diagnostic of any kind. A declaration is indexed only when its id is a string that passes the identifier regex and does not use a reserved prefix. If the same valid id is declared more than once in one registry, the first declaration in array order is the entry, and pass 2 reports `E_DUPLICATE_ID` at each later one. Reserved, malformed, or non-string ids are not indexed. Because every registry is complete before any reference is checked, a reference resolves no matter where its declaration sits in the file, including when the declaration appears after the reference or under a top-level key written later.
+
+**Pass 2 — canonical diagnostic walk.** Pass 2 walks the whole document once and emits every diagnostic, structural ones and reference ones alike. References are resolved against the registries built in pass 1. The walk never uses source key order:
+
+- At every object, keys are visited in ascending UTF-16 code-unit order, whatever order they have in the file.
+- Array elements are visited in index order.
+- `op` is resolved before the other keys of a trigger, condition, or effect.
+
+The **canonical top-level key order** is the ascending UTF-16 code-unit order of the root keys that are present. For the twelve required root keys it is exactly:
+
+```text
+engineVersionRange, entities, events, grid, initial, meta, objectives, resources, rules, schemaVersion, simulation, tiles
+```
+
+Unknown or forbidden root keys are interleaved into that same order. `callbackUrl` sorts before `engineVersionRange`, so it is the first root key visited.
+
+The invalid fixture deliberately places `tiles` before `callbackUrl` in the file. The canonical order still visits `/callbackUrl` first. The same walk visits `initial` before `rules`, so `/initial/player/x` is reported before either `/rules/0/effects` error.
+
+#### Forward references and top-level key order
+
+Every valid fixture in this RFC writes `grid` before `tiles`. In `01-beacon-relay.json`, for example, `grid.rows` names the tiles `floor`, `wall`, and `beacon`, and those ids are declared later, in `tiles`:
+
+```text
+source key order: schemaVersion, engineVersionRange, meta, grid, tiles, entities, ...
+grid.rows[0][0] = "floor"      -> declared later in tiles[0].id
+grid.rows[1][1] = "wall"       -> declared later in tiles[1].id
+grid.rows[2][1] = "beacon"     -> declared later in tiles[2].id
+```
+
+Pass 1 indexes `tiles` before pass 2 visits `grid`, so these forward references resolve and the document is valid.
+
+**Key-order invariance.** Reordering the top-level JSON keys of a Genome v0 document does not change its validity, and it does not change the diagnostic list or the order of that list. This holds for valid documents and for invalid documents. Moving `tiles` ahead of `grid`, or moving the root key `callbackUrl` of the invalid fixture to the end of the file, yields exactly the same result as the authored order. Inside an object, reordering keys has the same property, because pass 2 sorts keys. Array order is not a key order: reordering array elements may change which duplicate is reported as later and changes `contentHash`, but not validity by itself.
 
 Message templates used by the invalid fixture:
 
@@ -378,7 +411,7 @@ Message templates used by the invalid fixture:
 
 #### Acceptance inventory for `invalid-01-validation-errors.json`
 
-A conforming validator reports exactly these five errors, in this order, and no others. This is the canonical walk order from the paragraph above. The paper-traces repeat this table.
+A conforming validator reports exactly these five errors, in this order, and no others. This is the order of the canonical diagnostic walk (pass 2) in the subsection above, after the pre-index (pass 1) has built the registries. Reordering the root keys of this file, for example moving `callbackUrl` or `tiles`, does not change this list or its order. The paper-traces repeat this table.
 
 | # | Code | Path | Message |
 | --- | --- | --- | --- |
@@ -413,7 +446,7 @@ Fixture 04's `do_spawn` rule is the witness. Its effects are `spawn_entity_rando
 
 If those effects ran as spawn, then `emit_event(settled)`, then the modify, `settled` would drain while `spores` was still `1`. `settled_mutate` would not emit. The modify would raise `spores` to `2` only after that branch. The paper-trace counterfactual records both orders under a hypothetical `maxEventsPerStep` of `5`, starting from the played step-1 state. The authored order loses with `outcomeReason` `objective:outbreak`. The swapped order wins with `outcomeReason` `objective:contained`. It is not a fifth fixture.
 
-Every authored `emit_event` in fixture 04 is the last effect of its rule. An implementation that drains after the whole rule, rather than after each effect, therefore matches the played trace. An implementation that waits until every rule on the same trigger has been tested does not. On step 1, `scan_to_assess` would see `spores` still `0` and would not attempt `assess`, so `cascadeTruncated` would stay false. The normative rule is immediate drain after each effect.
+Every authored `emit_event` in fixture 04 is the last effect of its rule. An implementation that drains after the whole rule, rather than after each effect, therefore matches the played trace. An implementation that waits until every rule on the same trigger has been tested does not. On step 1, `scan_to_assess` would see `spores` still `0` and would not attempt `assess`, so `cascadeTruncated` would stay false. The normative rule is immediate drain after each effect. Section 7 of the paper-traces adds a manual trace where an `emit_event` is followed by `modify_resource` in the same rule: immediate drain sets the objective flag, and an end-of-rule drain would leave it off.
 
 A second non-commuting pair is tile walkability against a spawn in the same rule. With seed `1`, the first draw is `2693262067`. On a 3 by 3 all-floor grid with the player at `(1, 1)`, the eight candidate cells in row-major order are `(0,0)`, `(1,0)`, `(2,0)`, `(0,1)`, `(2,1)`, `(0,2)`, `(1,2)`, `(2,2)`. `2693262067 % 8 = 3`, which is `(0, 1)`. If the same rule first sets `(0, 0)` to a non-walkable tile, seven candidates remain and `2693262067 % 7 = 6`, which is `(2, 2)`. This micro-example is not one of the fixtures. Fixture 04's own first draw uses the same value on eight candidates and selects `(1, 2)`, as the paper trace shows.
 
@@ -584,6 +617,9 @@ step(genome, state, action):
        the next effect of the same rule. The drain is immediate and
        recursive: nested emits run to completion, or until a further
        attempt is refused, before the next effect and before the next rule.
+       Each dispatched envelope in phases 3, 4, 5, and 6 runs its rules as
+       "run rule R" below: a once rule whose trigger matches and whose
+       conditions all pass is marked spent BEFORE its first effect.
   6. Turn end. If any rule has trigger op on_turn_end, attempt that envelope
        under the same budget check. If no rule listens, do not attempt it
        and do not set cascadeTruncated because of that absence. A step that
@@ -601,7 +637,26 @@ step(genome, state, action):
 
 A synthesized trigger is attempted only when at least one rule structurally matches its op and its id filter. Conditions and `once` are not part of that listen check. A spent `once` rule still causes the envelope to be attempted; the rule is then skipped and a dispatch that begins still costs budget. An unmatched synthesized trigger is not dispatched and does not increment `d`. Authored `emit_event` always attempts to enqueue, even when no rule listens for that event. A listener-less event that gets dispatched runs zero rules and still costs one from the budget.
 
-`once`: if the rule's trigger matches, it is not spent, and every condition passes, all of its effects run and the id is then added to `spentRuleIds`, including when an individual effect is a no-op. A failed condition does not mark it spent.
+`once`: a rule with `once: true` is considered for a dispatch only while its id is not in `spentRuleIds`. If its trigger matches, it is not spent, and every condition passes, its id is added to `spentRuleIds` **before its first effect runs**, even when every effect turns out to be a no-op. Its effects then run normally. If the trigger does not match, or any condition fails, the rule is not marked spent and none of its effects run. Because the mark happens before the first effect, an event that the rule itself emits, and that is drained immediately, already sees the rule as spent. Marking the rule spent at the end of its effect list is **not** conforming. Section 6 of the paper-traces walks both timings by hand.
+
+```text
+run rule R for the current dispatch:
+  if R.once and R.id is in spentRuleIds:
+    skip R                      (no condition test, no effect)
+  else if R.trigger does not match the dispatch:
+    skip R
+  else if any condition of R is false (tested left to right):
+    skip R                      (once is not consumed)
+  else:
+    if R.once:
+      add R.id to spentRuleIds   (BEFORE the first effect, even if all effects are no-ops)
+    for each effect of R in declared order:
+      apply the effect
+      if the effect is emit_event:
+        drain immediately (section 3.6), before the next effect
+```
+
+The manual paper-trace in section 6 of the paper-traces uses a budget of `3`: `interact` emits `ping`, and a `once` rule on `ping` increments `hits` and emits `ping` again. Under this pre-effect mark the result is `hits = 1`, `eventsDispatched = 3`, `cascadeTruncated = false`. Under the non-conforming end-of-rule mark it would be `hits = 2` with truncation.
 
 Rules selected for one dispatch are sorted by `priority` descending, then `id` ascending, UTF-16 code units. Conditions are tested just in time, immediately before that rule's effects, so an earlier rule's writes are visible. Trigger match uses the structural filter only.
 
@@ -810,6 +865,9 @@ These are the choices the fixtures and paper-traces already obey.
 | Ids | Regex in section 1.4. Prefixes `sys_` and `__` are reserved. Spawn ids are `sys_spawn_<n>`. |
 | Opcodes | The allowlist in section 1.5, shared by every fixture. |
 | Effect order | Significant. `emit_event` drains before the next effect. |
+| Drain point | Immediate drain right after each `emit_event` effect, before the next effect of the same rule and before the next rule. End-of-rule drain and drain-after-all-rules-on-the-trigger are not conforming. See section 3.2 phase 5, section 3.6, and paper-trace section 7. |
+| `once` consumption | After the trigger matches and every condition passes, the rule is marked spent before its first effect, even if all effects are no-ops. A failed condition does not consume `once`. See section 3.2 and paper-trace section 6. |
+| Validation passes | Pass 1 pre-indexes valid registry declarations without diagnostics. Pass 2 emits diagnostics in one canonical walk with keys in ascending UTF-16 order. Top-level key order changes neither validity nor the diagnostic list or its order. See section 1.7. |
 | Rule order | `priority` descending, then `id` ascending. Declaration order is not a firing tie-break. The behavior hash sorts the same way. |
 | Conditions | Conjunction. The behavior hash sorts them because AND does not depend on order. |
 | PRNG | Mulberry32, `value % candidates.length`, player cell excluded, empty list draws nothing. |
@@ -836,16 +894,19 @@ These are the choices the fixtures and paper-traces already obey.
 
 These need a decision before M1-001. The draft answers are what the traces use. Replacing an answer requires new traces.
 
+Two earlier questions are resolved by M0-003 R1 and are no longer open. They are recorded as proposed decisions in section 4.1:
+
+- **Drain point (formerly question 7).** Resolved: `emit_event` drains immediately, before the next effect of the same rule. Paper-trace section 7 distinguishes this from end-of-rule drain.
+- **`once` consumption (formerly question 9).** Resolved: a `once` rule is marked spent after its trigger and all conditions pass and before its first effect, even if the effects are no-ops. A failed condition does not consume it. Paper-trace section 6 shows the difference from marking spent at the end of the rule.
+
 1. **Simultaneous policy.** Keep the three-value enum, or freeze v0 to `lose_before_win` and delete the field? The fixtures set the field explicitly, so deleting it changes documents but not these four outcomes.
 2. **`interact` legality.** Always legal, as traced, or legal only when a spatial interact filter matches? Fixture 04 plays `interact` twice. The other three traces never play it, and every non-terminal legal set in those traces includes it.
 3. **Behavior hash and rule order.** Keep sorting rules by `(priority, id)`, or preserve declaration order as a final tie-break? The second choice would change both firing and `behaviorHash` whenever two rules share a priority.
 4. **Non-integers.** Forbid every non-integer for good, as v0 does, or plan a later minor version for fixed-point quantities?
 5. **Turn limit versus a last-step win.** Keep the draft (a lone win suppresses the turn limit), or treat the turn limit as a lose that competes inside `lose_before_win`? The second choice would turn a last-step win into a loss.
 6. **Observation of `rngState`.** Keep it visible, or hide it from `observe` while still storing it for replay?
-7. **Drain point.** Keep immediate drain after each effect. In fixture 04 every `emit_event` is the last effect of its rule, so draining after the whole rule matches the played trace. Waiting until every rule on the trigger has been tested does not: step 1 would not attempt `assess`. The section 2.1 swap, which puts `modify_resource` after `emit_event`, matches only drain-after-each-effect.
-8. **Modulo bias.** Keep `nextUint32() % length`, or switch to rejection sampling? Fixture 04's first spore cell `(1, 2)` is `2693262067 % 8`.
-9. **`once` and no-op effects.** Keep "mark spent after the effect list starts", or mark spent only when an effect changes state? No fixture sets `once: true`.
-10. **Diagonals.** v0 adjacency is orthogonal. Should a later version add diagonals, or is orthogonal permanent?
+7. **Modulo bias.** Keep `nextUint32() % length`, or switch to rejection sampling? Fixture 04's first spore cell `(1, 2)` is `2693262067 % 8`.
+8. **Diagonals.** v0 adjacency is orthogonal. Should a later version add diagonals, or is orthogonal permanent?
 
 ---
 
@@ -856,6 +917,8 @@ These need a decision before M1-001. The draft answers are what the traces use. 
 - The four valid JSON documents are well-formed, inside the limits, and use only the allowlist, the id rules, and references that resolve.
 - The invalid JSON document is syntactically valid JSON and is specified to produce the five errors in the paper-trace table, in that order, and no others.
 - The paper-traces walk every published step by hand: coordinates, legal sets, rule order, effect order, resource arithmetic, dispatch counts, the two Mulberry32 draws, and the outcome of each trace. They are manual traces. No engine produced them.
+- Paper-trace sections 6 and 7 are manual micro-traces for `once` consumption timing and for immediate versus end-of-rule drain. They use only v0 opcodes and phases, and they are not fixtures.
+- The forward-reference example and the key-order invariance statement in section 1.7 are static reading of the fixtures. No validator checks them yet.
 
 ### What does not exist yet
 

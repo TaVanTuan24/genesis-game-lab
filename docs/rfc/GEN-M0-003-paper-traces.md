@@ -13,7 +13,7 @@ Shared rules for every trace:
 - A synthesized trigger is dispatched only when at least one rule structurally matches its op and its id filter. Each such dispatch increments `eventsDispatched` by 1. An unmatched synthesized trigger is not dispatched and adds 0. `emit_event` always attempts to enqueue.
 - `cascadeTruncated` becomes true only when an enqueue or a dispatch is attempted while `eventsDispatched >= maxEventsPerStep`. Ending a step exactly at the cap, with no further attempt, leaves the flag false. The flag is step-trace data. It is not a `SimState` field.
 - Phase 7 runs in every step. In these four traces it changes no resource, because every raw value is already inside `[min, max]`.
-- `SimState` fields used below are `spentRuleIds`, `spawnSerial`, `outcome`, and `outcomeReason`. `spentRuleIds` stays `[]`. No sample rule sets `once: true`. `spawnSerial` starts at `1`.
+- `SimState` fields used below are `spentRuleIds`, `spawnSerial`, `outcome`, and `outcomeReason`. `spentRuleIds` stays `[]` in sections 1 to 4. No sample fixture sets `once: true`. The manual micro-trace in section 6 sets `once: true`. `spawnSerial` starts at `1`.
 - `outcomeReason` for one matching objective is `objective:<id>`. When win and lose requests both exist, `lose_before_win` selects the earliest lose request, and that reason is `objective:<id>`.
 - Digest fields are the placeholder `<computed-by-M1-canonicalizer>`. M0-003 does not publish machine-generated hash hex. The hash projection includes `genomeBehaviorHash` and the dynamic fields from RFC section 3.7. It omits `patrol` when the API value is `null`.
 
@@ -412,7 +412,7 @@ Waiting until every rule on the `scan` trigger has been tested, instead of drain
 
 File: `docs/rfc/fixtures/genome-v0/invalid-01-validation-errors.json`.
 
-The file is JSON. It is not a legal Genome v0 document. No validator in this repository produces the report. A conforming validator reports **exactly** the five errors in RFC section 1.7, in that canonical walk order, and no others. This table is the same inventory. Object keys are visited in ascending UTF-16 code-unit order, not in source order. The file places `tiles` before `callbackUrl`. The walk still reports `/callbackUrl` first. `initial` sorts before `rules`, so `/initial/player/x` is error 3 and the two rule errors are 4 and 5. There is one walk, not a structural pass followed by a reference pass.
+The file is JSON. It is not a legal Genome v0 document. No validator in this repository produces the report. A conforming validator reports **exactly** the five errors in RFC section 1.7, in that canonical walk order, and no others. This table is the same inventory. Validation has two passes (RFC section 1.7). Pass 1 pre-indexes the valid registry declarations and emits no diagnostic. For this file it indexes tile `floor`, resource `score`, rule `bad_rule`, and objective `reach_score`. It does not index entity `sys_guard`, which is reserved. Pass 2 then emits every diagnostic in one canonical walk, with object keys in ascending UTF-16 code-unit order, not in source order. The file places `tiles` before `callbackUrl`. The walk still reports `/callbackUrl` first. `initial` sorts before `rules`, so `/initial/player/x` is error 3 and the two rule errors are 4 and 5. Pass 1 does not change this order, because it emits nothing. Error 5 resolves `missing_res` against the pre-indexed `resources` registry, which contains only `score`. Moving root keys of this file, for example `callbackUrl` or `tiles`, does not change this table.
 
 `meta.summary` is present. Objective id `reach_score` matches the id regex. `initial.entities` is `[]`. Every grid cell is `floor`. Effect 0 is `{ "op": "exec_shell" }` and has no sibling, so there is no forbidden `script` key. There is no third effect and no broken tile reference. `sys_guard` matches the id regex and is `E_RESERVED_ID`, not `E_INVALID_ID`. It is not registered. Nothing references it, so it is not also `E_BROKEN_REF`. Player `y` is `0` and is not a second bounds error. The `callbackUrl` value is `https://webhook.invalid/genesis-hook`. The key is rejected before that value is scanned, so the URL is not a second error. Omitted defaults on the rule, the objective, the resource, and the tile are not errors.
 
@@ -425,3 +425,130 @@ The file is JSON. It is not a legal Genome v0 document. No validator in this rep
 | 5 | `E_BROKEN_REF` | `/rules/0/effects/1/resourceId` | `Reference "missing_res" does not resolve in resources.` |
 
 `details` may be present. It is not part of this acceptance check. The grid width is `3`, so the inclusive maximum `x` in error 3 is `2`. Error 4 names the effect allowlist, which is the slot of that `op`. Error 5 names the `resources` registry. No engine in this repository produces the array yet. The table is the static expectation for M1-001.
+
+---
+
+## 6. Manual micro-trace — `once` is marked spent before the first effect
+
+**This is a manual paper trace, not a fixture and not a runtime result.** No engine, parser, or validator produced it. It is an inline micro-example written only with v0 opcodes, actions, and phases. It is not one of the five JSON fixtures.
+
+### Setup
+
+- Grid 1 by 1, tile `floor`, player at `(0, 0)`, no entities. Seed `1`. No rule draws the PRNG.
+- Resources: `hits`, `initial` `0`, default `min`, `max`, and `clamp`.
+- Events: `ping`.
+- `simulation.maxTurns` `10`, `simulation.maxEventsPerStep` `3`, default `lose_before_win`.
+- Objectives: none. No `on_turn_start` or `on_turn_end` rule.
+
+```json
+"rules": [
+  {
+    "id": "ping_on_interact",
+    "trigger": { "op": "on_player_interact" },
+    "effects": [ { "op": "emit_event", "eventId": "ping" } ]
+  },
+  {
+    "id": "ping_echo",
+    "once": true,
+    "trigger": { "op": "on_event", "eventId": "ping" },
+    "effects": [
+      { "op": "modify_resource", "resourceId": "hits", "delta": 1 },
+      { "op": "emit_event", "eventId": "ping" }
+    ]
+  }
+]
+```
+
+Initial state: `turn = 0`, `hits = 0`, `spentRuleIds = []`. Action: `interact`, which is legal.
+
+### Normative timing: mark spent before the first effect
+
+| Dispatch | Envelope | `d` after dispatch | What happens | `hits` | `spentRuleIds` |
+| --- | --- | --- | --- | --- | --- |
+| #1 | `on_player_interact` | 1 | `ping_on_interact` matches and emits `ping`. `d = 1 < 3`, so `ping` is enqueued and drained immediately. | 0 | `[]` |
+| #2 | `ping` | 2 | `ping_echo` matches `on_event ping`, is not spent, and has no conditions, so all conditions pass. It is marked spent **before effect #1**. Effect #1 `modify_resource(hits, +1)`: `hits` `0 -> 1`. Effect #2 emits `ping`. `d = 2 < 3`, so `ping` is enqueued and drained immediately. | 1 | `["ping_echo"]` |
+| #3 | `ping` | 3 | This envelope still starts a dispatch and **consumes the third budget slot**, even though its only rule is skipped. `ping_echo` is already in `spentRuleIds`, so it is skipped: no condition test and no effect. Nothing is emitted. | 1 | `["ping_echo"]` |
+
+No further enqueue or dispatch is attempted. Phase 6 has no `on_turn_end` rule. Phase 7 clamps nothing. Phase 8 finds no objective. Phase 9 sets `turn = 1`.
+
+**Result (normative):** `hits = 1`, `eventsDispatched = 3`, `cascadeTruncated = false` (no truncation), `spentRuleIds = ["ping_echo"]`, outcome `ongoing`, `turn = 1`.
+
+The third envelope is the point to check: a dispatch whose rules are all skipped still costs budget. It does not attempt a fourth event, because the spent rule emits nothing.
+
+### Non-conforming timing: mark spent at the end of the rule
+
+Same setup, but `ping_echo` is marked spent only after its last effect.
+
+| Dispatch | Envelope | `d` after dispatch | What happens | `hits` | `spentRuleIds` |
+| --- | --- | --- | --- | --- | --- |
+| #1 | `on_player_interact` | 1 | `ping_on_interact` emits `ping`, drained immediately. | 0 | `[]` |
+| #2 | `ping` | 2 | `ping_echo` is not spent. `hits` `0 -> 1`. It emits `ping`, drained immediately **while `ping_echo` is still not spent**, because its effect list has not ended. | 1 | `[]` |
+| #3 | `ping` | 3 | `ping_echo` fires a second time. `hits` `1 -> 2`. It emits `ping` again. `d = 3 >= 3`, so the enqueue is refused and `cascadeTruncated = true`. The effect list ends and `ping_echo` is marked spent. | 2 | `["ping_echo"]` |
+
+**Result (non-conforming):** `hits = 2`, `eventsDispatched = 3`, `cascadeTruncated = true` (truncated).
+
+The two timings give different `hits` and different `cascadeTruncated` for the same input, so this trace separates them. A failed condition never consumes `once` under either timing; that part is unchanged.
+
+---
+
+## 7. Manual micro-trace — immediate drain versus end-of-rule drain
+
+**This is a manual paper trace, not a fixture and not a runtime result.** No engine produced it. It uses only v0 opcodes, actions, and phases.
+
+### Setup
+
+- Grid 1 by 1, tile `floor`, player at `(0, 0)`, no entities. Seed `1`. No rule draws the PRNG.
+- Resources: `hits`, `initial` `0`; `goal_flag`, `initial` `0`. Both use default bounds. `goal_flag` is an ordinary integer resource; v0 has no boolean flags.
+- Events: `check`.
+- `simulation.maxTurns` `10`, default `maxEventsPerStep` `32`. Objectives: none.
+
+```json
+"rules": [
+  {
+    "id": "interact_check",
+    "trigger": { "op": "on_player_interact" },
+    "effects": [
+      { "op": "emit_event", "eventId": "check" },
+      { "op": "modify_resource", "resourceId": "hits", "delta": 1 }
+    ]
+  },
+  {
+    "id": "check_goal",
+    "trigger": { "op": "on_event", "eventId": "check" },
+    "conditions": [ { "op": "resource_cmp", "resourceId": "hits", "cmp": "eq", "value": 0 } ],
+    "effects": [ { "op": "set_resource", "resourceId": "goal_flag", "value": 1 } ]
+  }
+]
+```
+
+Initial state: `hits = 0`, `goal_flag = 0`. Action: `interact`.
+
+### Normative: drain immediately after `emit_event`
+
+1. Phase 4, `interact`: dispatch #1 `on_player_interact`. `eventsDispatched = 1`. `interact_check` runs.
+2. Effect #1 `emit_event(check)` enqueues `check` and drains it immediately, **before effect #2**.
+3. Dispatch #2 `check`. `eventsDispatched = 2`. `check_goal` tests `hits == 0`, which is true. `set_resource(goal_flag, 1)`: `goal_flag` `0 -> 1`.
+4. The queue is empty. Effect #2 of `interact_check` runs: `modify_resource(hits, +1)`, `hits` `0 -> 1`.
+5. Phases 6 to 9 change nothing else. `turn = 1`.
+
+**Result (normative):** `goal_flag = 1` (flag ON), `hits = 1`, `eventsDispatched = 2`, `cascadeTruncated = false`.
+
+### Non-conforming: drain at the end of the rule
+
+1. Dispatch #1 `on_player_interact`. `interact_check` runs effect #1 `emit_event(check)`, which is queued but not drained yet.
+2. Effect #2 runs: `hits` `0 -> 1`. The rule ends, and only then is `check` drained.
+3. Dispatch #2 `check`. `check_goal` tests `hits == 0`, which is false because `hits` is already `1`. `goal_flag` stays `0`.
+
+**Result (non-conforming):** `goal_flag = 0` (flag OFF), `hits = 1`.
+
+The flag differs, so this trace separates immediate drain from end-of-rule drain. Fixture 04 cannot separate them, because every `emit_event` there is the last effect of its rule.
+
+---
+
+## 8. Static check — forward references and top-level key order
+
+**This is a static reading of the JSON files, not a validator run.** No validator exists in this repository.
+
+All four valid fixtures write `grid` before `tiles`. In `01-beacon-relay.json` the source root key order is `schemaVersion, engineVersionRange, meta, grid, tiles, entities, resources, events, rules, objectives, initial, simulation`, and `grid.rows` names `floor`, `wall`, and `beacon`, which are declared later in `tiles`. Under RFC section 1.7, pass 1 indexes `tiles` before pass 2 visits `grid`, so these references resolve.
+
+Expected invariance: rewriting any fixture with its root keys in a different order, for example `tiles` before `grid`, or the invalid fixture with `callbackUrl` last, keeps a valid document valid and keeps an invalid document's diagnostic list and order unchanged. For the invalid fixture that list stays the five-row table in section 5. This expectation is an acceptance target for M1-001.
