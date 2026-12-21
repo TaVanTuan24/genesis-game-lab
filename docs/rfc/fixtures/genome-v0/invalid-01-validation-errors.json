@@ -1,0 +1,52 @@
+{
+  "schemaVersion": "0.1.0",
+  "engineVersionRange": ">=0.1.0 <0.2.0",
+  "meta": {
+    "title": "Invalid sample",
+    "summary": "A static sample with exactly five validation errors and no others."
+  },
+  "grid": {
+    "width": 3,
+    "height": 3,
+    "rows": [
+      ["floor", "floor", "floor"],
+      ["floor", "floor", "floor"],
+      ["floor", "floor", "floor"]
+    ]
+  },
+  "tiles": [
+    { "id": "floor" }
+  ],
+  "callbackUrl": "https://webhook.invalid/genesis-hook",
+  "entities": [
+    { "id": "sys_guard" }
+  ],
+  "resources": [
+    { "id": "score", "initial": 0 }
+  ],
+  "events": [],
+  "rules": [
+    {
+      "id": "bad_rule",
+      "trigger": { "op": "on_player_move" },
+      "effects": [
+        { "op": "exec_shell" },
+        { "op": "modify_resource", "resourceId": "missing_res", "delta": 1 }
+      ]
+    }
+  ],
+  "objectives": [
+    {
+      "id": "reach_score",
+      "outcome": "win",
+      "conditions": [
+        { "op": "resource_cmp", "resourceId": "score", "cmp": "gte", "value": 1 }
+      ]
+    }
+  ],
+  "initial": {
+    "player": { "x": -1, "y": 0 },
+    "entities": []
+  },
+  "simulation": { "maxTurns": 10 }
+}

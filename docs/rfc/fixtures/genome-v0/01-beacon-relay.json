@@ -1,0 +1,105 @@
+{
+  "schemaVersion": "0.1.0",
+  "engineVersionRange": ">=0.1.0 <0.2.0",
+  "meta": {
+    "title": "Beacon Relay",
+    "summary": "Light both beacons on a 5x5 grid before the turn budget ends.",
+    "author": "genesis-fixtures",
+    "tags": ["puzzle", "tiles"]
+  },
+  "grid": {
+    "width": 5,
+    "height": 5,
+    "rows": [
+      ["floor", "floor", "floor", "floor", "floor"],
+      ["floor", "wall", "floor", "wall", "floor"],
+      ["floor", "beacon", "floor", "beacon", "floor"],
+      ["floor", "wall", "floor", "wall", "floor"],
+      ["floor", "floor", "floor", "floor", "floor"]
+    ]
+  },
+  "tiles": [
+    {
+      "id": "floor",
+      "displayName": "Floor",
+      "glyph": ".",
+      "color": "#303030",
+      "description": "Open floor.",
+      "walkable": true
+    },
+    {
+      "id": "wall",
+      "displayName": "Wall",
+      "glyph": "#",
+      "color": "#446688",
+      "description": "Blocks movement.",
+      "walkable": false
+    },
+    {
+      "id": "beacon",
+      "displayName": "Beacon",
+      "glyph": "b",
+      "color": "#ccaa33",
+      "description": "Unlit beacon. Entering it lights the cell.",
+      "walkable": true
+    },
+    {
+      "id": "lit",
+      "displayName": "Lit beacon",
+      "glyph": "*",
+      "color": "#ffe066",
+      "description": "A beacon that has been lit.",
+      "walkable": true
+    }
+  ],
+  "entities": [],
+  "resources": [
+    {
+      "id": "beacons_lit",
+      "displayName": "Beacons lit",
+      "description": "How many beacons the player has lit.",
+      "initial": 0,
+      "min": 0,
+      "max": 2,
+      "clamp": true
+    }
+  ],
+  "events": [],
+  "rules": [
+    {
+      "id": "light_beacon",
+      "displayName": "Light beacon",
+      "description": "Entering an unlit beacon converts it and increments the counter.",
+      "priority": 0,
+      "once": false,
+      "trigger": { "op": "on_player_enter_tile", "tileId": "beacon" },
+      "conditions": [],
+      "effects": [
+        { "op": "set_tile_at_player", "tileId": "lit" },
+        { "op": "modify_resource", "resourceId": "beacons_lit", "delta": 1 }
+      ]
+    }
+  ],
+  "objectives": [
+    {
+      "id": "light_both",
+      "displayName": "Light both",
+      "description": "Win when both beacons are lit.",
+      "priority": 0,
+      "outcome": "win",
+      "conditions": [
+        { "op": "resource_cmp", "resourceId": "beacons_lit", "cmp": "gte", "value": 2 }
+      ]
+    }
+  ],
+  "initial": {
+    "player": { "x": 0, "y": 4 },
+    "entities": []
+  },
+  "simulation": {
+    "maxTurns": 8,
+    "maxEventsPerStep": 32,
+    "simultaneousOutcomePolicy": "lose_before_win",
+    "cascadeOverflowPolicy": "halt_cascade_and_record"
+  }
+}

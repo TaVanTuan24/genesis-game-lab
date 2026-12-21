@@ -14,6 +14,13 @@ This repository is a minimal pnpm workspace skeleton.
 
 `GENESIS_RUNTIME_MODE` is `offline-mock` (see `.env.example`).
 
+## Documentation
+
+- [GEN-M0-003: Genome v0 and the deterministic simulation contract](docs/rfc/GEN-M0-003-genome-v0-and-simulation-contract.md) — proposed data specification, simulation contract, and sample fixtures.
+- [GEN-M0-003 manual paper-traces](docs/rfc/GEN-M0-003-paper-traces.md) — hand-checked traces and static validation errors.
+
+GEN-M0-003 does not add a game engine, parser, validator, Studio UI, or runtime AI provider. The status list above is unchanged.
+
 ## Toolchain
 
 | Tool | Pin |
