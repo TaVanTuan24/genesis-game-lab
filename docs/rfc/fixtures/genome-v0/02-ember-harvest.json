@@ -1,0 +1,128 @@
+{
+  "schemaVersion": "0.1.0",
+  "engineVersionRange": ">=0.1.0 <0.2.0",
+  "meta": {
+    "title": "Ember Harvest",
+    "summary": "Gather three embers on a 5x5 grid without ending a turn at heat 4 or more.",
+    "author": "genesis-fixtures",
+    "tags": ["resource", "hazard"]
+  },
+  "grid": {
+    "width": 5,
+    "height": 5,
+    "rows": [
+      ["wall", "wall", "wall", "wall", "wall"],
+      ["wall", "floor", "vent", "floor", "wall"],
+      ["wall", "vent", "floor", "vent", "wall"],
+      ["wall", "floor", "floor", "floor", "wall"],
+      ["wall", "wall", "wall", "wall", "wall"]
+    ]
+  },
+  "tiles": [
+    {
+      "id": "floor",
+      "displayName": "Floor",
+      "glyph": ".",
+      "color": "#303030",
+      "description": "Open floor. Heat still dissipates at turn end.",
+      "walkable": true
+    },
+    {
+      "id": "wall",
+      "displayName": "Wall",
+      "glyph": "#",
+      "color": "#446688",
+      "description": "Blocks movement.",
+      "walkable": false
+    },
+    {
+      "id": "vent",
+      "displayName": "Ember vent",
+      "glyph": "^",
+      "color": "#ff6622",
+      "description": "Grants one ember and three heat when entered.",
+      "walkable": true
+    }
+  ],
+  "entities": [],
+  "resources": [
+    {
+      "id": "embers",
+      "displayName": "Embers",
+      "description": "Embers collected from vents.",
+      "initial": 0,
+      "min": 0,
+      "max": 9,
+      "clamp": true
+    },
+    {
+      "id": "heat",
+      "displayName": "Heat",
+      "description": "Hazard. Checked after turn-end dissipation and clamping.",
+      "initial": 0,
+      "min": 0,
+      "max": 9,
+      "clamp": true
+    }
+  ],
+  "events": [],
+  "rules": [
+    {
+      "id": "harvest_vent",
+      "displayName": "Harvest vent",
+      "description": "Entering a vent adds one ember and three heat.",
+      "priority": 0,
+      "once": false,
+      "trigger": { "op": "on_player_enter_tile", "tileId": "vent" },
+      "conditions": [],
+      "effects": [
+        { "op": "modify_resource", "resourceId": "embers", "delta": 1 },
+        { "op": "modify_resource", "resourceId": "heat", "delta": 3 }
+      ]
+    },
+    {
+      "id": "dissipate",
+      "displayName": "Dissipate",
+      "description": "Every turn end removes one heat, including wait turns.",
+      "priority": 0,
+      "once": false,
+      "trigger": { "op": "on_turn_end" },
+      "conditions": [],
+      "effects": [
+        { "op": "modify_resource", "resourceId": "heat", "delta": -1 }
+      ]
+    }
+  ],
+  "objectives": [
+    {
+      "id": "fill_quota",
+      "displayName": "Fill quota",
+      "description": "Win with at least three embers.",
+      "priority": 0,
+      "outcome": "win",
+      "conditions": [
+        { "op": "resource_cmp", "resourceId": "embers", "cmp": "gte", "value": 3 }
+      ]
+    },
+    {
+      "id": "overheat",
+      "displayName": "Overheat",
+      "description": "Lose when heat is still at least 4 after dissipation.",
+      "priority": 0,
+      "outcome": "lose",
+      "conditions": [
+        { "op": "resource_cmp", "resourceId": "heat", "cmp": "gte", "value": 4 }
+      ]
+    }
+  ],
+  "initial": {
+    "player": { "x": 2, "y": 2 },
+    "entities": []
+  },
+  "simulation": {
+    "maxTurns": 12,
+    "maxEventsPerStep": 32,
+    "simultaneousOutcomePolicy": "lose_before_win",
+    "cascadeOverflowPolicy": "halt_cascade_and_record"
+  }
+}

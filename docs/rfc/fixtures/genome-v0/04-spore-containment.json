@@ -1,0 +1,249 @@
+{
+  "schemaVersion": "0.1.0",
+  "engineVersionRange": ">=0.1.0 <0.2.0",
+  "meta": {
+    "title": "Spore Containment",
+    "summary": "Two console interacts. Each step dispatches four envelopes and drops every later emit, so the trace stays ongoing.",
+    "author": "genesis-fixtures",
+    "tags": ["rng", "cascade"]
+  },
+  "grid": {
+    "width": 5,
+    "height": 5,
+    "rows": [
+      ["wall", "wall", "wall", "wall", "wall"],
+      ["wall", "floor", "floor", "floor", "wall"],
+      ["wall", "floor", "console", "floor", "wall"],
+      ["wall", "floor", "floor", "floor", "wall"],
+      ["wall", "wall", "wall", "wall", "wall"]
+    ]
+  },
+  "tiles": [
+    {
+      "id": "floor",
+      "displayName": "Floor",
+      "glyph": ".",
+      "color": "#303030",
+      "description": "Open floor.",
+      "walkable": true
+    },
+    {
+      "id": "wall",
+      "displayName": "Wall",
+      "glyph": "#",
+      "color": "#446688",
+      "description": "Blocks movement.",
+      "walkable": false
+    },
+    {
+      "id": "console",
+      "displayName": "Console",
+      "glyph": "c",
+      "color": "#44ddaa",
+      "description": "Interact here to emit the scan event.",
+      "walkable": true
+    }
+  ],
+  "entities": [
+    {
+      "id": "spore",
+      "displayName": "Spore",
+      "glyph": "s",
+      "color": "#7dcc6a",
+      "description": "Spawned onto an empty walkable cell by Mulberry32. The player cell is not a candidate.",
+      "blocksPlayer": false
+    }
+  ],
+  "resources": [
+    {
+      "id": "pulses",
+      "displayName": "Pulses",
+      "description": "Counts settled events that actually dispatched.",
+      "initial": 0,
+      "min": 0,
+      "max": 9,
+      "clamp": true
+    },
+    {
+      "id": "seals",
+      "displayName": "Seals",
+      "description": "Containment seals. One is enough to win if spores stay below 3.",
+      "initial": 0,
+      "min": 0,
+      "max": 3,
+      "clamp": true
+    },
+    {
+      "id": "spores",
+      "displayName": "Spores",
+      "description": "Outbreak counter. The played budget-4 trace ends at 2.",
+      "initial": 0,
+      "min": 0,
+      "max": 9,
+      "clamp": true
+    }
+  ],
+  "events": [
+    {
+      "id": "assess",
+      "displayName": "Assess",
+      "description": "Adds a seal. The played budget drops this emit on both steps."
+    },
+    {
+      "id": "mutate",
+      "displayName": "Mutate",
+      "description": "Would add one spore. Step 2 attempts this emit after the budget is full."
+    },
+    {
+      "id": "scan",
+      "displayName": "Scan",
+      "description": "Root event emitted by interacting with the console."
+    },
+    {
+      "id": "settled",
+      "displayName": "Settled",
+      "description": "Runs after a spawn event has incremented spores."
+    },
+    {
+      "id": "spawn",
+      "displayName": "Spawn",
+      "description": "Places one spore, then increments the spore counter."
+    }
+  ],
+  "rules": [
+    {
+      "id": "begin_scan",
+      "displayName": "Begin scan",
+      "description": "Interacting while standing on the console emits scan.",
+      "priority": 0,
+      "once": false,
+      "trigger": { "op": "on_player_interact", "tileId": "console" },
+      "conditions": [],
+      "effects": [
+        { "op": "emit_event", "eventId": "scan" }
+      ]
+    },
+    {
+      "id": "do_mutate",
+      "displayName": "Do mutate",
+      "description": "Adds one spore. Not reached when mutate is dropped.",
+      "priority": 0,
+      "once": false,
+      "trigger": { "op": "on_event", "eventId": "mutate" },
+      "conditions": [],
+      "effects": [
+        { "op": "modify_resource", "resourceId": "spores", "delta": 1 }
+      ]
+    },
+    {
+      "id": "do_spawn",
+      "displayName": "Do spawn",
+      "description": "Spawns, then increments spores, then emits settled so settled sees the new total.",
+      "priority": 0,
+      "once": false,
+      "trigger": { "op": "on_event", "eventId": "spawn" },
+      "conditions": [],
+      "effects": [
+        { "op": "spawn_entity_random_walkable", "entityTypeId": "spore", "count": 1 },
+        { "op": "modify_resource", "resourceId": "spores", "delta": 1 },
+        { "op": "emit_event", "eventId": "settled" }
+      ]
+    },
+    {
+      "id": "scan_to_assess",
+      "displayName": "Scan to assess",
+      "description": "Tested after the spawn cascade. Emits assess when spores are at least 1.",
+      "priority": 0,
+      "once": false,
+      "trigger": { "op": "on_event", "eventId": "scan" },
+      "conditions": [
+        { "op": "resource_cmp", "resourceId": "spores", "cmp": "gte", "value": 1 }
+      ],
+      "effects": [
+        { "op": "emit_event", "eventId": "assess" }
+      ]
+    },
+    {
+      "id": "scan_to_spawn",
+      "displayName": "Scan to spawn",
+      "description": "Every scan emits spawn. Higher priority than scan_to_assess.",
+      "priority": 10,
+      "once": false,
+      "trigger": { "op": "on_event", "eventId": "scan" },
+      "conditions": [],
+      "effects": [
+        { "op": "emit_event", "eventId": "spawn" }
+      ]
+    },
+    {
+      "id": "seal_assess",
+      "displayName": "Seal assess",
+      "description": "Assess adds one seal.",
+      "priority": 0,
+      "once": false,
+      "trigger": { "op": "on_event", "eventId": "assess" },
+      "conditions": [],
+      "effects": [
+        { "op": "modify_resource", "resourceId": "seals", "delta": 1 }
+      ]
+    },
+    {
+      "id": "settled_mark",
+      "displayName": "Settled mark",
+      "description": "Records that settled dispatched.",
+      "priority": 10,
+      "once": false,
+      "trigger": { "op": "on_event", "eventId": "settled" },
+      "conditions": [],
+      "effects": [
+        { "op": "modify_resource", "resourceId": "pulses", "delta": 1 }
+      ]
+    },
+    {
+      "id": "settled_mutate",
+      "displayName": "Settled mutate",
+      "description": "When spores are already at least 2, emit mutate. The budget can drop that emit.",
+      "priority": 0,
+      "once": false,
+      "trigger": { "op": "on_event", "eventId": "settled" },
+      "conditions": [
+        { "op": "resource_cmp", "resourceId": "spores", "cmp": "gte", "value": 2 }
+      ],
+      "effects": [
+        { "op": "emit_event", "eventId": "mutate" }
+      ]
+    }
+  ],
+  "objectives": [
+    {
+      "id": "contained",
+      "displayName": "Contained",
+      "description": "Win when at least one seal has been applied.",
+      "priority": 0,
+      "outcome": "win",
+      "conditions": [
+        { "op": "resource_cmp", "resourceId": "seals", "cmp": "gte", "value": 1 }
+      ]
+    },
+    {
+      "id": "outbreak",
+      "displayName": "Outbreak",
+      "description": "Lose when spores reach 3. The played budget-4 trace ends at 2.",
+      "priority": 0,
+      "outcome": "lose",
+      "conditions": [
+        { "op": "resource_cmp", "resourceId": "spores", "cmp": "gte", "value": 3 }
+      ]
+    }
+  ],
+  "initial": {
+    "player": { "x": 2, "y": 2 },
+    "entities": []
+  },
+  "simulation": {
+    "maxTurns": 12,
+    "maxEventsPerStep": 4,
+    "simultaneousOutcomePolicy": "lose_before_win",
+    "cascadeOverflowPolicy": "halt_cascade_and_record"
+  }
+}

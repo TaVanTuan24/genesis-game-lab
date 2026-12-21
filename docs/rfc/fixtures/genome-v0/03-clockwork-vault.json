@@ -1,0 +1,158 @@
+{
+  "schemaVersion": "0.1.0",
+  "engineVersionRange": ">=0.1.0 <0.2.0",
+  "meta": {
+    "title": "Clockwork Vault",
+    "summary": "Take the key and step onto the vault. A patrol that lands on the player in the same step loses first.",
+    "author": "genesis-fixtures",
+    "tags": ["patrol", "timing"]
+  },
+  "grid": {
+    "width": 5,
+    "height": 5,
+    "rows": [
+      ["wall", "wall", "wall", "wall", "wall"],
+      ["wall", "floor", "floor", "vault", "wall"],
+      ["wall", "floor", "floor", "floor", "wall"],
+      ["wall", "floor", "floor", "floor", "wall"],
+      ["wall", "wall", "wall", "wall", "wall"]
+    ]
+  },
+  "tiles": [
+    {
+      "id": "floor",
+      "displayName": "Floor",
+      "glyph": ".",
+      "color": "#303030",
+      "description": "Open floor.",
+      "walkable": true
+    },
+    {
+      "id": "wall",
+      "displayName": "Wall",
+      "glyph": "#",
+      "color": "#446688",
+      "description": "Blocks movement.",
+      "walkable": false
+    },
+    {
+      "id": "vault",
+      "displayName": "Vault",
+      "glyph": "$",
+      "color": "#66ccff",
+      "description": "Goal cell. Walkable, including for patrols.",
+      "walkable": true
+    }
+  ],
+  "entities": [
+    {
+      "id": "key",
+      "displayName": "Key",
+      "glyph": "k",
+      "color": "#e6c34a",
+      "description": "Picked up when the player moves onto it.",
+      "blocksPlayer": false
+    },
+    {
+      "id": "automaton",
+      "displayName": "Automaton",
+      "glyph": "A",
+      "color": "#8899aa",
+      "description": "Blocks the player. Patrol state lives on each instance.",
+      "blocksPlayer": true
+    }
+  ],
+  "resources": [
+    {
+      "id": "keys",
+      "displayName": "Keys",
+      "description": "One means the vault objective can be met.",
+      "initial": 0,
+      "min": 0,
+      "max": 1,
+      "clamp": true
+    }
+  ],
+  "events": [],
+  "rules": [
+    {
+      "id": "collect_key",
+      "displayName": "Collect key",
+      "description": "Moving onto a key removes it and grants the keys resource.",
+      "priority": 0,
+      "once": false,
+      "trigger": { "op": "on_entity_overlap", "entityTypeId": "key" },
+      "conditions": [],
+      "effects": [
+        { "op": "remove_entity_at_player", "entityTypeId": "key" },
+        { "op": "modify_resource", "resourceId": "keys", "delta": 1 }
+      ]
+    },
+    {
+      "id": "patrol_guards",
+      "displayName": "Patrol guards",
+      "description": "Each automaton instance steps along its patrol at turn end, instanceId order.",
+      "priority": 0,
+      "once": false,
+      "trigger": { "op": "on_turn_end" },
+      "conditions": [],
+      "effects": [
+        { "op": "move_entities_patrol", "entityTypeId": "automaton" }
+      ]
+    }
+  ],
+  "objectives": [
+    {
+      "id": "unlock_vault",
+      "displayName": "Unlock vault",
+      "description": "Win when the player is on the vault and holds the key.",
+      "priority": 0,
+      "outcome": "win",
+      "conditions": [
+        { "op": "player_on_tile", "tileId": "vault" },
+        { "op": "resource_cmp", "resourceId": "keys", "cmp": "gte", "value": 1 }
+      ]
+    },
+    {
+      "id": "caught",
+      "displayName": "Caught",
+      "description": "Lose when any automaton shares the player cell after patrol.",
+      "priority": 0,
+      "outcome": "lose",
+      "conditions": [
+        { "op": "entity_at_player", "entityTypeId": "automaton" }
+      ]
+    }
+  ],
+  "initial": {
+    "player": { "x": 2, "y": 3 },
+    "entities": [
+      {
+        "instanceId": "key_1",
+        "entityTypeId": "key",
+        "x": 1,
+        "y": 3
+      },
+      {
+        "instanceId": "guard_a",
+        "entityTypeId": "automaton",
+        "x": 1,
+        "y": 1,
+        "patrol": { "axis": "x", "dir": 1, "min": 1, "max": 3 }
+      },
+      {
+        "instanceId": "guard_b",
+        "entityTypeId": "automaton",
+        "x": 3,
+        "y": 1,
+        "patrol": { "axis": "x", "dir": -1, "min": 1, "max": 3 }
+      }
+    ]
+  },
+  "simulation": {
+    "maxTurns": 12,
+    "maxEventsPerStep": 32,
+    "simultaneousOutcomePolicy": "lose_before_win",
+    "cascadeOverflowPolicy": "halt_cascade_and_record"
+  }
+}
