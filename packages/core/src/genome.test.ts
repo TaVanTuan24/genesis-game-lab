@@ -1437,3 +1437,96 @@ describe("codex round-2 regression coverage", () => {
     }
   });
 });
+
+describe("codex round-3 regression coverage (B1, B2, B3)", () => {
+  it("preserves E_MAX_DEPTH on duplicated keys in deterministic order (B1)", () => {
+    const deep = "[[[[[[[[[]]]]]]]]]";
+    const base = JSON.stringify(minimal());
+    const rA = base.replace(
+      '"rules":[]',
+      `"rules":[{"id":"r1","trigger":{"op":"on_turn_start"},"effects":[{"op":"unknown_eff","payload":0,"payload":${deep}}]}]`,
+    );
+    const rB = base.replace(
+      '"rules":[]',
+      `"rules":[{"id":"r1","trigger":{"op":"on_turn_start"},"effects":[{"op":"unknown_eff","payload":${deep},"payload":0}]}]`,
+    );
+    const resA = parseText(rA);
+    const resB = parseText(rB);
+    expect(resA.ok).toBe(false);
+    expect(resB.ok).toBe(false);
+    if (!resA.ok && !resB.ok) {
+      expect(view(resA.diagnostics)).toEqual(view(resB.diagnostics));
+      expect(resA.diagnostics.some((d) => d.code === "E_UNKNOWN_OPCODE")).toBe(true);
+      expect(resA.diagnostics.some((d) => d.code === "E_DUPLICATE_ID" && d.path === "/rules/0/effects/0/payload")).toBe(true);
+      expect(resA.diagnostics.some((d) => d.code === "E_MAX_DEPTH" && d.path.startsWith("/rules/0/effects/0/payload/"))).toBe(true);
+    }
+  });
+
+  it("rejects embedded URLs preceded by punctuation, with spaces after colon, and sms: (B2)", () => {
+    for (const prose of [
+      "...data:text/plain,hello",
+      "...mailto:a@example.invalid",
+      "...javascript:void(0)",
+      "...file:/tmp/a",
+      "See javascript: alert(1)",
+      "See sms:+12345",
+      "...https://example.com",
+    ]) {
+      const doc = minimal();
+      (doc.meta as { summary: string }).summary = prose;
+      const res = parseValue(doc);
+      expect(res.ok, prose).toBe(false);
+      if (!res.ok) {
+        expect(res.diagnostics).toEqual([
+          expect.objectContaining({ code: "E_FORBIDDEN_CONSTRUCT", path: "/meta/summary" }),
+        ]);
+      }
+    }
+  });
+
+  it("does not hide stack conflict or impassable errors when patrol coordinate fails (B3)", () => {
+    const stacked = minimal();
+    stacked.entities = [{ id: "guard" }];
+    (stacked.initial as { entities: unknown[] }).entities = [
+      {
+        instanceId: "guard_a",
+        entityTypeId: "guard",
+        x: 2,
+        y: 1,
+        patrol: { axis: "x", dir: 1, min: 0, max: 1 },
+      },
+      {
+        instanceId: "guard_b",
+        entityTypeId: "guard",
+        x: 2,
+        y: 1,
+      },
+    ];
+    const stackRes = parseValue(stacked);
+    expect(stackRes.ok).toBe(false);
+    if (!stackRes.ok) {
+      expect(stackRes.diagnostics.some((d) => d.code === "E_OUT_OF_BOUNDS" && d.path === "/initial/entities/0/x")).toBe(true);
+      expect(stackRes.diagnostics.some((d) => d.code === "E_STACK_CONFLICT" && d.path === "/initial/entities/1")).toBe(true);
+    }
+
+    const wall = minimal();
+    wall.tiles = [{ id: "floor" }, { id: "wall", walkable: false }];
+    (wall.grid as { rows: string[][] }).rows[1]![0] = "wall";
+    wall.entities = [{ id: "guard" }];
+    (wall.initial as { entities: unknown[] }).entities = [
+      {
+        instanceId: "guard_a",
+        entityTypeId: "guard",
+        x: 0,
+        y: 1,
+        patrol: { axis: "x", dir: 1, min: 1, max: 2 },
+      },
+    ];
+    const wallRes = parseValue(wall);
+    expect(wallRes.ok).toBe(false);
+    if (!wallRes.ok) {
+      expect(wallRes.diagnostics.some((d) => d.code === "E_OUT_OF_BOUNDS" && d.path === "/initial/entities/0/x")).toBe(true);
+      expect(wallRes.diagnostics.some((d) => d.code === "E_OUT_OF_BOUNDS" && d.details?.kind === "impassable" && d.path === "/initial/entities/0")).toBe(true);
+    }
+  });
+});

@@ -122,6 +122,7 @@ const EFFECTS: ReadonlyMap<string, OpSpec> = new Map<string, OpSpec>([
 interface KeyGroup {
   key: string;
   value: JsonNode;
+  values: JsonNode[];
   extra: number;
   keyBad: ParseDiagnostic | null;
 }
@@ -165,11 +166,22 @@ const EMBEDDED_URI_SCHEMES = new Set([
   "javascript",
   "vbscript",
   "tel",
+  "sms",
   "urn",
   "ws",
   "wss",
   "blob",
   "about",
+  "irc",
+  "ssh",
+  "git",
+  "magnet",
+  "geo",
+  "sip",
+  "sips",
+  "xmpp",
+  "ldap",
+  "ldaps",
 ]);
 
 function isSchemeChar(code: number): boolean {
@@ -194,13 +206,15 @@ function hasEmbeddedUri(value: string): boolean {
     while (start > 0 && isSchemeChar(value.charCodeAt(start - 1))) {
       start -= 1;
     }
+    while (start < colon && !isAsciiAlpha(value.charCodeAt(start))) {
+      const code = value.charCodeAt(start);
+      if (code === 43 || code === 45 || code === 46) start += 1;
+      else break;
+    }
     if (start < colon && isAsciiAlpha(value.charCodeAt(start))) {
       if (value.startsWith("//", colon + 1)) return true;
-      const next = colon + 1 < value.length ? value.charCodeAt(colon + 1) : -1;
-      if (next !== -1 && next > 32) {
-        const scheme = asciiLower(value.slice(start, colon));
-        if (EMBEDDED_URI_SCHEMES.has(scheme)) return true;
-      }
+      const scheme = asciiLower(value.slice(start, colon));
+      if (EMBEDDED_URI_SCHEMES.has(scheme)) return true;
     }
     colon = value.indexOf(":", colon + 1);
   }
@@ -264,21 +278,51 @@ function pushParse(
   push(ctx, diag(error.code, error.path, error.message));
 }
 
-function collectDepthErrors(ctx: Ctx, node: JsonNode): void {
+function collectDepthDiagnostics(node: JsonNode, out: ValidationError[]): void {
   if (node.t === "error") {
-    if (node.diagnostic.code === "E_MAX_DEPTH") pushParse(ctx, node.diagnostic);
+    if (node.diagnostic.code === "E_MAX_DEPTH") {
+      out.push(diag(node.diagnostic.code, node.diagnostic.path, node.diagnostic.message));
+    }
     return;
   }
   if (node.t === "array") {
-    for (const item of node.items) collectDepthErrors(ctx, item);
+    for (const item of node.items) collectDepthDiagnostics(item, out);
     return;
   }
   if (node.t !== "object") return;
   const groups = groupEntries(node.entries);
   for (const key of [...groups.keys()].sort(compareUtf16)) {
     const group = groups.get(key) as KeyGroup;
-    if (group.extra > 0 || isForbiddenKey(key)) continue;
-    collectDepthErrors(ctx, group.value);
+    if (isForbiddenKey(key)) continue;
+    if (group.extra > 0) {
+      const dupErrors: ValidationError[] = [];
+      for (const val of group.values) collectDepthDiagnostics(val, dupErrors);
+      dupErrors.sort((a, b) => compareUtf16(a.path, b.path));
+      const seenPaths = new Set<string>();
+      for (const err of dupErrors) {
+        if (seenPaths.has(err.path)) continue;
+        seenPaths.add(err.path);
+        out.push(err);
+      }
+      continue;
+    }
+    collectDepthDiagnostics(group.value, out);
+  }
+}
+
+function collectDepthErrors(ctx: Ctx, node: JsonNode): void {
+  collectDepthDiagnostics(node, ctx.diags);
+}
+
+function collectDuplicateDepthErrors(ctx: Ctx, group: KeyGroup): void {
+  const dupErrors: ValidationError[] = [];
+  for (const val of group.values) collectDepthDiagnostics(val, dupErrors);
+  dupErrors.sort((a, b) => compareUtf16(a.path, b.path));
+  const seenPaths = new Set<string>();
+  for (const err of dupErrors) {
+    if (seenPaths.has(err.path)) continue;
+    seenPaths.add(err.path);
+    push(ctx, err);
   }
 }
 
@@ -327,11 +371,13 @@ function groupEntries(entries: JsonEntry[]): Map<string, KeyGroup> {
       groups.set(entry.key, {
         key: entry.key,
         value: entry.value,
+        values: [entry.value],
         extra: 0,
         keyBad: entry.keyBad,
       });
     } else {
       existing.extra += 1;
+      existing.values.push(entry.value);
       if (!existing.keyBad && entry.keyBad) existing.keyBad = entry.keyBad;
     }
   }
@@ -479,7 +525,10 @@ function visitFields(
       push(ctx, diag("E_FORBIDDEN_CONSTRUCT", fieldPath, `Key "${key}" is forbidden.`));
       continue;
     }
-    if (duplicated) continue;
+    if (duplicated) {
+      collectDuplicateDepthErrors(ctx, group);
+      continue;
+    }
     if (!allowed.has(key)) {
       push(ctx, diag("E_UNKNOWN_FIELD", fieldPath, `Field "${key}" is not allowed.`));
       walkFree(ctx, group.value, fieldPath);
@@ -517,7 +566,10 @@ function walkFree(ctx: Ctx, node: JsonNode, path: string): void {
       push(ctx, diag("E_FORBIDDEN_CONSTRUCT", fieldPath, `Key "${key}" is forbidden.`));
       continue;
     }
-    if (duplicated) continue;
+    if (duplicated) {
+      collectDuplicateDepthErrors(ctx, group);
+      continue;
+    }
     walkFree(ctx, group.value, fieldPath);
   }
 }
@@ -817,7 +869,9 @@ function walkOpcode(
   let opName: string | null = null;
   if (!opGroup) {
     push(ctx, diag("E_INVALID_DEFAULT_OR_RANGE", opPath, 'Missing required field "op".'));
-  } else if (!opDuplicated) {
+  } else if (opDuplicated) {
+    collectDuplicateDepthErrors(ctx, opGroup);
+  } else {
     const name = asString(ctx, opGroup.value, opPath);
     if (name !== null) {
       opName = name;
@@ -843,7 +897,10 @@ function walkOpcode(
         push(ctx, diag("E_FORBIDDEN_CONSTRUCT", fieldPath, `Key "${key}" is forbidden.`));
         continue;
       }
-      if (duplicated) continue;
+      if (duplicated) {
+      collectDuplicateDepthErrors(ctx, group);
+      continue;
+    }
       collectDepthErrors(ctx, group.value);
     }
     return;
@@ -865,7 +922,10 @@ function walkOpcode(
       push(ctx, diag("E_FORBIDDEN_CONSTRUCT", fieldPath, `Key "${key}" is forbidden.`));
       continue;
     }
-    if (duplicated) continue;
+    if (duplicated) {
+      collectDuplicateDepthErrors(ctx, group);
+      continue;
+    }
     if (!allowed.has(key)) {
       push(ctx, diag("E_UNKNOWN_FIELD", fieldPath, `Field "${key}" is not allowed.`));
       walkFree(ctx, group.value, fieldPath);
@@ -1267,8 +1327,6 @@ function walkPlacement(ctx: Ctx, node: JsonNode, path: string, seen: Set<string>
             ctx,
             diag("E_OUT_OF_BOUNDS", fieldPath, `Coordinate ${coord} is outside [${patrol.min}, ${patrol.max}].`),
           );
-          skipY = true;
-          return;
         }
         x = coord;
       } else if (key === "y") {
@@ -1284,7 +1342,6 @@ function walkPlacement(ctx: Ctx, node: JsonNode, path: string, seen: Set<string>
             ctx,
             diag("E_OUT_OF_BOUNDS", fieldPath, `Coordinate ${coord} is outside [${patrol.min}, ${patrol.max}].`),
           );
-          return;
         }
         y = coord;
       } else {
