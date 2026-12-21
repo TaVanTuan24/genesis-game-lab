@@ -163,19 +163,88 @@ function isSchemePunct(code: number): boolean {
   return code === 43 || code === 45 || code === 46;
 }
 
+const KNOWN_URI_SCHEMES = new Set([
+  "http",
+  "https",
+  "ftp",
+  "ftps",
+  "file",
+  "data",
+  "mailto",
+  "javascript",
+  "vbscript",
+  "tel",
+  "sms",
+  "urn",
+  "ws",
+  "wss",
+  "blob",
+  "about",
+  "irc",
+  "ssh",
+  "git",
+  "magnet",
+  "geo",
+  "sip",
+  "sips",
+  "xmpp",
+  "ldap",
+  "ldaps",
+  "news",
+  "nntp",
+  "did",
+]);
+
+function isAsciiAlphaNum(code: number): boolean {
+  return isAsciiAlpha(code) || (code >= 48 && code <= 57);
+}
+
 function hasEmbeddedUri(value: string): boolean {
-  // Linear-time check for any RFC 3986 scheme prefix [A-Za-z][A-Za-z0-9+.-]*:
-  // anywhere in the string (including empty-path and whitespace-followed URIs).
+  // Linear-time check for embedded URIs while allowing ordinary prose colons like "Final score: 42":
+  // 1) Any <scheme>:// or <scheme>:<non-whitespace> anywhere in the string.
+  // 2) Any known URI scheme (e.g. mailto:, urn:, https:, javascript:) even if empty-path or space-followed.
+  // 3) Any alpha-started scheme containing '+' (e.g. custom+1:) even if empty-path.
   let colon = value.indexOf(":");
   while (colon !== -1) {
-    let pos = colon - 1;
-    while (pos >= 0) {
-      const code = value.charCodeAt(pos);
-      if (isAsciiAlpha(code)) return true;
-      if ((code >= 48 && code <= 57) || isSchemePunct(code)) {
-        pos -= 1;
-      } else {
-        break;
+    const next = colon + 1 < value.length ? value.charCodeAt(colon + 1) : -1;
+    if (value.startsWith("//", colon + 1) || (next !== -1 && next > 32)) {
+      let pos = colon - 1;
+      while (pos >= 0) {
+        const code = value.charCodeAt(pos);
+        if (isAsciiAlpha(code)) return true;
+        if ((code >= 48 && code <= 57) || isSchemePunct(code)) {
+          pos -= 1;
+        } else {
+          break;
+        }
+      }
+    } else {
+      let pos = colon - 1;
+      let sawAlpha = false;
+      let sawPlus = false;
+      while (pos >= 0) {
+        const code = value.charCodeAt(pos);
+        if (isAsciiAlpha(code)) {
+          sawAlpha = true;
+          pos -= 1;
+        } else if ((code >= 48 && code <= 57) || isSchemePunct(code)) {
+          if (code === 43) sawPlus = true;
+          pos -= 1;
+        } else {
+          break;
+        }
+      }
+      if (sawAlpha && sawPlus) return true;
+      let alphaStart = colon;
+      while (alphaStart > 0 && isAsciiAlpha(value.charCodeAt(alphaStart - 1))) {
+        alphaStart -= 1;
+      }
+      if (
+        alphaStart < colon &&
+        (alphaStart === 0 || !isAsciiAlphaNum(value.charCodeAt(alphaStart - 1)))
+      ) {
+        const scheme = asciiLower(value.slice(alphaStart, colon));
+        if (KNOWN_URI_SCHEMES.has(scheme)) return true;
       }
     }
     colon = value.indexOf(":", colon + 1);

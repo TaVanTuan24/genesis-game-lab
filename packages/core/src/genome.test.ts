@@ -1714,4 +1714,19 @@ describe("unicode cosmetic length boundaries", () => {
       ]);
     }
   });
+
+  it("allows ordinary prose colons such as end_game.reason 'Final score: 42'", () => {
+    const doc = minimal();
+    doc.rules = [
+      {
+        id: "finish",
+        trigger: { op: "on_turn_start" },
+        effects: [{ op: "end_game", outcome: "win", reason: "Final score: 42" }],
+      },
+    ];
+    (doc.meta as { summary: string }).summary = "Objective: collect all beacons.";
+    // Note: "Objective: ..." starts with a URI-scheme-like prefix at position 0 so test mid-string prose colon
+    (doc.meta as { summary: string }).summary = "Reach the exit: collect all beacons.";
+    expect(parseValue(doc).ok).toBe(true);
+  });
 });
