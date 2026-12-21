@@ -1234,8 +1234,8 @@ describe("regression and boundary coverage", () => {
             priority: 1,
             trigger: { op: "on_turn_start" },
             conditions: [
-              { op: "turn_cmp", cmp: "gte", value: 2 },
               { op: "player_on_tile", tileId: "t_a" },
+              { op: "turn_cmp", cmp: "gte", value: 2 },
             ],
             effects: [{ op: "end_game", outcome: "win", reason: "b" }],
           },
@@ -1264,8 +1264,8 @@ describe("regression and boundary coverage", () => {
             priority: 2,
             outcome: "win",
             conditions: [
-              { op: "turn_cmp", cmp: "gte", value: 1 },
               { op: "player_on_tile", tileId: "t_b" },
+              { op: "turn_cmp", cmp: "gte", value: 1 },
             ],
           },
           {
@@ -1317,5 +1317,123 @@ describe("regression and boundary coverage", () => {
       "turn_cmp",
       "player_on_tile",
     ]);
+  });
+});
+
+describe("codex round-2 regression coverage", () => {
+  it("emits /patrol/max before /patrol/min even when /min is a type error and /max is out of bounds", () => {
+    const doc = minimal();
+    doc.entities = [{ id: "guard" }];
+    (doc.initial as { entities: unknown[] }).entities = [
+      {
+        instanceId: "guard_1",
+        entityTypeId: "guard",
+        x: 1,
+        y: 1,
+        patrol: { axis: "x", dir: 1, min: "bad", max: 5 },
+      },
+    ];
+    const res = parseValue(doc);
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.diagnostics.map((d) => [d.code, d.path])).toEqual([
+        ["E_OUT_OF_BOUNDS", "/initial/entities/0/patrol/max"],
+        ["E_INVALID_DEFAULT_OR_RANGE", "/initial/entities/0/patrol/min"],
+      ]);
+    }
+  });
+
+  it("enforces placement coordinate ordering and x-suppression when patrol is on y", () => {
+    const doc = minimal();
+    doc.entities = [{ id: "guard" }];
+    (doc.initial as { entities: unknown[] }).entities = [
+      {
+        instanceId: "guard_1",
+        entityTypeId: "guard",
+        x: -1,
+        y: 0,
+        patrol: { axis: "y", dir: 1, min: 1, max: 2 },
+      },
+    ];
+    const res = parseValue(doc);
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.diagnostics.map((d) => [d.code, d.path])).toEqual([
+        ["E_OUT_OF_BOUNDS", "/initial/entities/0/x"],
+      ]);
+    }
+  });
+
+  it("reports both E_DUPLICATE_ID and E_FORBIDDEN_CONSTRUCT for duplicated forbidden keys", () => {
+    const base = JSON.stringify(minimal());
+    const dupForbidden = '{"eval":1,"eval":2,' + base.slice(1);
+    const res = parseText(dupForbidden);
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.diagnostics.map((d) => [d.code, d.path])).toEqual([
+        ["E_DUPLICATE_ID", "/eval"],
+        ["E_FORBIDDEN_CONSTRUCT", "/eval"],
+      ]);
+    }
+  });
+
+  it("reports E_MAX_DEPTH beneath unknown opcode siblings", () => {
+    const doc = minimal();
+    // root(1) -> rules(2) -> 0(3) -> trigger(4) -> payload(5) -> 8 more nested arrays => depth 13
+    let arr: unknown = [];
+    for (let i = 0; i < 8; i++) arr = [arr];
+    doc.rules = [
+      {
+        id: "r1",
+        trigger: { op: "unknown_trigger", payload: arr },
+        effects: [{ op: "end_game", outcome: "win", reason: "ok" }],
+      },
+    ];
+    const res = parseValue(doc);
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.diagnostics.some((d) => d.code === "E_UNKNOWN_OPCODE" && d.path === "/rules/0/trigger/op")).toBe(true);
+      expect(res.diagnostics.some((d) => d.code === "E_MAX_DEPTH" && d.path.startsWith("/rules/0/trigger/payload/"))).toBe(true);
+    }
+  });
+
+  it("rejects embedded non-hierarchical URLs in cosmetic prose in linear time", () => {
+    for (const prose of [
+      "See data:text/plain,hello",
+      "See mailto:help@example.invalid",
+      "See javascript:alert(1)",
+      "See file:/etc/passwd",
+    ]) {
+      const doc = minimal();
+      (doc.meta as { summary: string }).summary = prose;
+      const res = parseValue(doc);
+      expect(res.ok, prose).toBe(false);
+      if (!res.ok) {
+        expect(res.diagnostics).toEqual([
+          expect.objectContaining({ code: "E_FORBIDDEN_CONSTRUCT", path: "/meta/summary" }),
+        ]);
+      }
+    }
+
+    // Linear-time check on long alphabetic summary (no quadratic regex backtracking)
+    const longDoc = minimal();
+    (longDoc.meta as { summary: string }).summary = "a".repeat(32000);
+    const t0 = Date.now();
+    const longRes = parseValue(longDoc);
+    const elapsed = Date.now() - t0;
+    expect(longRes.ok).toBe(false);
+    expect(elapsed).toBeLessThan(200);
+  });
+
+  it("rejects malformed UTF-8 byte sequences cleanly", () => {
+    const res = parseAndValidateGenomeV0(new Uint8Array([0xff, 0xfe, 0x00]));
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.diagnostics).toHaveLength(1);
+      expect(res.diagnostics[0]).toMatchObject({
+        code: "E_INVALID_DEFAULT_OR_RANGE",
+        path: "",
+      });
+    }
   });
 });

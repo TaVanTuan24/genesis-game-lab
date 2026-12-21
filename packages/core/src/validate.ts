@@ -154,9 +154,62 @@ function isForbiddenKey(key: string): boolean {
   return FORBIDDEN_KEYS.has(asciiLower(key));
 }
 
+const EMBEDDED_URI_SCHEMES = new Set([
+  "http",
+  "https",
+  "ftp",
+  "ftps",
+  "file",
+  "data",
+  "mailto",
+  "javascript",
+  "vbscript",
+  "tel",
+  "urn",
+  "ws",
+  "wss",
+  "blob",
+  "about",
+]);
+
+function isSchemeChar(code: number): boolean {
+  return (
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    (code >= 48 && code <= 57) ||
+    code === 43 || // +
+    code === 45 || // -
+    code === 46 // .
+  );
+}
+
+function isAsciiAlpha(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function hasEmbeddedUri(value: string): boolean {
+  let colon = value.indexOf(":");
+  while (colon !== -1) {
+    let start = colon;
+    while (start > 0 && isSchemeChar(value.charCodeAt(start - 1))) {
+      start -= 1;
+    }
+    if (start < colon && isAsciiAlpha(value.charCodeAt(start))) {
+      if (value.startsWith("//", colon + 1)) return true;
+      const next = colon + 1 < value.length ? value.charCodeAt(colon + 1) : -1;
+      if (next !== -1 && next > 32) {
+        const scheme = asciiLower(value.slice(start, colon));
+        if (EMBEDDED_URI_SCHEMES.has(scheme)) return true;
+      }
+    }
+    colon = value.indexOf(":", colon + 1);
+  }
+  return false;
+}
+
 function isForbiddenString(value: string): boolean {
   if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(value)) return true;
-  if (/[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(value)) return true;
+  if (hasEmbeddedUri(value)) return true;
   if (value.includes("../")) return true;
   return value.startsWith("/") || value.startsWith("./") || value.startsWith("\\");
 }
@@ -422,11 +475,11 @@ function visitFields(
       push(ctx, diag("E_INVALID_DEFAULT_OR_RANGE", fieldPath, `Missing required field "${key}".`));
       continue;
     }
-    if (duplicated) continue;
     if (isForbiddenKey(key)) {
       push(ctx, diag("E_FORBIDDEN_CONSTRUCT", fieldPath, `Key "${key}" is forbidden.`));
       continue;
     }
+    if (duplicated) continue;
     if (!allowed.has(key)) {
       push(ctx, diag("E_UNKNOWN_FIELD", fieldPath, `Field "${key}" is not allowed.`));
       walkFree(ctx, group.value, fieldPath);
@@ -460,11 +513,11 @@ function walkFree(ctx: Ctx, node: JsonNode, path: string): void {
     const fieldPath = joinPath(path, key);
     const group = groups.get(key) as KeyGroup;
     const duplicated = emitKeyPreamble(ctx, group, fieldPath, key);
-    if (duplicated) continue;
     if (isForbiddenKey(key)) {
       push(ctx, diag("E_FORBIDDEN_CONSTRUCT", fieldPath, `Key "${key}" is forbidden.`));
       continue;
     }
+    if (duplicated) continue;
     walkFree(ctx, group.value, fieldPath);
   }
 }
@@ -786,10 +839,12 @@ function walkOpcode(
       const fieldPath = joinPath(path, key);
       const group = groups.get(key) as KeyGroup;
       const duplicated = emitKeyPreamble(ctx, group, fieldPath, key);
-      if (duplicated) continue;
       if (isForbiddenKey(key)) {
         push(ctx, diag("E_FORBIDDEN_CONSTRUCT", fieldPath, `Key "${key}" is forbidden.`));
+        continue;
       }
+      if (duplicated) continue;
+      collectDepthErrors(ctx, group.value);
     }
     return;
   }
@@ -806,11 +861,11 @@ function walkOpcode(
       push(ctx, diag("E_INVALID_DEFAULT_OR_RANGE", fieldPath, `Missing required field "${key}".`));
       continue;
     }
-    if (duplicated) continue;
     if (isForbiddenKey(key)) {
       push(ctx, diag("E_FORBIDDEN_CONSTRUCT", fieldPath, `Key "${key}" is forbidden.`));
       continue;
     }
+    if (duplicated) continue;
     if (!allowed.has(key)) {
       push(ctx, diag("E_UNKNOWN_FIELD", fieldPath, `Field "${key}" is not allowed.`));
       walkFree(ctx, group.value, fieldPath);
@@ -1108,14 +1163,14 @@ function walkPlayer(ctx: Ctx, node: JsonNode, path: string): void {
   }
 }
 
-function walkPatrol(
-  ctx: Ctx,
-  node: JsonNode,
-  path: string,
-  placement: JsonNode,
-  placementPath: string,
-): void {
-  if (!requireObject(ctx, node, path)) return;
+interface PatrolBounds {
+  axis: "x" | "y";
+  min: number;
+  max: number;
+}
+
+function walkPatrol(ctx: Ctx, node: JsonNode, path: string): PatrolBounds | null {
+  if (!requireObject(ctx, node, path)) return null;
   let axis: "x" | "y" | null = null;
   let min: number | null = null;
   let max: number | null = null;
@@ -1143,58 +1198,39 @@ function walkPatrol(
             diag("E_INVALID_DEFAULT_OR_RANGE", fieldPath, `Direction ${dir} is not 1 or -1.`),
           );
         }
-      } else if (key === "max") max = readInt(ctx, value, fieldPath);
-      else min = readInt(ctx, value, fieldPath);
+      } else if (key === "max") {
+        max = readInt(ctx, value, fieldPath);
+        const limit = axis ? (axis === "x" ? ctx.gridWidth : ctx.gridHeight) : undefined;
+        if (max !== null && limit !== undefined && (max < 0 || max > limit - 1)) {
+          push(
+            ctx,
+            diag("E_OUT_OF_BOUNDS", fieldPath, `Coordinate ${max} is outside [0, ${limit - 1}].`),
+          );
+        }
+      } else {
+        min = readInt(ctx, value, fieldPath);
+        const limit = axis ? (axis === "x" ? ctx.gridWidth : ctx.gridHeight) : undefined;
+        if (min !== null && limit !== undefined && (min < 0 || min > limit - 1)) {
+          push(
+            ctx,
+            diag("E_OUT_OF_BOUNDS", fieldPath, `Coordinate ${min} is outside [0, ${limit - 1}].`),
+          );
+        }
+        if (min !== null && max !== null && min > max) {
+          push(
+            ctx,
+            diag(
+              "E_INVALID_DEFAULT_OR_RANGE",
+              fieldPath,
+              `Patrol min ${min} is greater than max ${max}.`,
+            ),
+          );
+        }
+      }
     },
   );
-  const limit = axis ? (axis === "x" ? ctx.gridWidth : ctx.gridHeight) : undefined;
-  if (limit !== undefined) {
-    const maxInclusive = limit - 1;
-    if (max !== null && (max < 0 || max > maxInclusive)) {
-      push(
-        ctx,
-        diag(
-          "E_OUT_OF_BOUNDS",
-          joinPath(path, "max"),
-          `Coordinate ${max} is outside [0, ${maxInclusive}].`,
-        ),
-      );
-    }
-    if (min !== null && (min < 0 || min > maxInclusive)) {
-      push(
-        ctx,
-        diag(
-          "E_OUT_OF_BOUNDS",
-          joinPath(path, "min"),
-          `Coordinate ${min} is outside [0, ${maxInclusive}].`,
-        ),
-      );
-    }
-  }
-  if (min !== null && max !== null && min > max) {
-    push(
-      ctx,
-      diag(
-        "E_INVALID_DEFAULT_OR_RANGE",
-        joinPath(path, "min"),
-        `Patrol min ${min} is greater than max ${max}.`,
-      ),
-    );
-  }
-  if (!axis) return;
-  const coord = readNumberField(placement, axis);
-  if (coord === null || min === null || max === null || min > max) return;
-  if (limit !== undefined && (coord < 0 || coord >= limit)) return;
-  if (coord < min || coord > max) {
-    push(
-      ctx,
-      diag(
-        "E_OUT_OF_BOUNDS",
-        joinPath(placementPath, axis),
-        `Coordinate ${coord} is outside [${min}, ${max}].`,
-      ),
-    );
-  }
+  if (!axis || min === null || max === null || min > max) return null;
+  return { axis, min, max };
 }
 
 function walkPlacement(ctx: Ctx, node: JsonNode, path: string, seen: Set<string>): void {
@@ -1203,6 +1239,7 @@ function walkPlacement(ctx: Ctx, node: JsonNode, path: string, seen: Set<string>
   let x: number | undefined;
   let y: number | undefined;
   let skipY = false;
+  let patrol: PatrolBounds | null = null;
   visitFields(
     ctx,
     node,
@@ -1225,6 +1262,14 @@ function walkPlacement(ctx: Ctx, node: JsonNode, path: string, seen: Set<string>
           skipY = true;
           return;
         }
+        if (patrol && patrol.axis === "x" && (coord < patrol.min || coord > patrol.max)) {
+          push(
+            ctx,
+            diag("E_OUT_OF_BOUNDS", fieldPath, `Coordinate ${coord} is outside [${patrol.min}, ${patrol.max}].`),
+          );
+          skipY = true;
+          return;
+        }
         x = coord;
       } else if (key === "y") {
         const coord = readInt(ctx, value, fieldPath);
@@ -1234,9 +1279,16 @@ function walkPlacement(ctx: Ctx, node: JsonNode, path: string, seen: Set<string>
           push(ctx, diag("E_OUT_OF_BOUNDS", fieldPath, `Coordinate ${coord} is outside [0, ${max}].`));
           return;
         }
+        if (patrol && patrol.axis === "y" && (coord < patrol.min || coord > patrol.max)) {
+          push(
+            ctx,
+            diag("E_OUT_OF_BOUNDS", fieldPath, `Coordinate ${coord} is outside [${patrol.min}, ${patrol.max}].`),
+          );
+          return;
+        }
         y = coord;
       } else {
-        walkPatrol(ctx, value, fieldPath, node, path);
+        patrol = walkPatrol(ctx, value, fieldPath);
       }
     },
   );
