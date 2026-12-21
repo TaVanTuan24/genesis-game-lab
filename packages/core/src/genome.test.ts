@@ -1801,6 +1801,14 @@ describe("M1-001 R1: schemaVersion precedence and documented URI policy", () => 
     expect(deepCodes[1]?.[1].startsWith("/schemaVersion/")).toBe(true);
   });
 
+  it("reports E_SCHEMA_VERSION plus E_MAX_DEPTH for an over-depth array in schemaVersion", () => {
+    const deep = "[".repeat(14) + "1" + "]".repeat(14);
+    const deepCodes = codes(beaconWith(deep));
+    expect(deepCodes[0]).toEqual(["E_SCHEMA_VERSION", "/schemaVersion"]);
+    expect(deepCodes.slice(1).map((c) => c[0])).toEqual(["E_MAX_DEPTH"]);
+    expect(deepCodes[1]?.[1].startsWith("/schemaVersion/")).toBe(true);
+  });
+
   function summaryCodes(summary: string): Array<[string, string]> {
     const doc = minimal();
     (doc.meta as { summary: string }).summary = summary;
@@ -1821,6 +1829,8 @@ describe("M1-001 R1: schemaVersion precedence and documented URI policy", () => 
       "See javascript: alert(1)",
       "custom+1:",
       "See custom+1:",
+      "See 1abc+2:",
+      "See ...abc+2:",
     ];
     for (const sample of rejected) {
       expect(summaryCodes(sample), sample).toEqual([["E_FORBIDDEN_CONSTRUCT", "/meta/summary"]]);
@@ -1838,6 +1848,8 @@ describe("M1-001 R1: schemaVersion precedence and documented URI policy", () => 
       "Chapter 2: intro",
       "Level 3: done",
       "Time 10:30",
+      "Final score:\uFEFF42",
+      "Final score:\u00a042",
     ];
     for (const sample of accepted) {
       expect(summaryCodes(sample), sample).toEqual([]);

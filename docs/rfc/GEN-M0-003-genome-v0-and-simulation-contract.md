@@ -135,10 +135,10 @@ Unknown keys are rejected. Every object is a closed schema (`additionalPropertie
 **Embedded URI policy (v0 static heuristic, no I/O).** The forbidden-string check is a static text heuristic over the string value. It never opens, resolves, or fetches anything. It is deliberately narrower than RFC 3986 and does not claim to detect every theoretically valid URI, in particular not every empty-path form written in the middle of prose. A string is `E_FORBIDDEN_CONSTRUCT` when any of these holds:
 
 1. **Scheme at the start.** The string matches `^[A-Za-z][A-Za-z0-9+.-]*:`.
-2. **Embedded form with a payload.** Anywhere in the string, a colon is followed by `//`, or by a character that is not whitespace, and the run of ASCII letters, digits, `+`, `-`, and `.` immediately before the colon contains at least one ASCII letter. Here "whitespace" is any Unicode whitespace character.
+2. **Embedded form with a payload.** Anywhere in the string, a colon is followed by `//`, or by a character that is not whitespace, and the run of ASCII letters, digits, `+`, `-`, and `.` immediately before the colon contains at least one ASCII letter. Here "whitespace" means a character matched by the ECMAScript regular expression `\s`: the ASCII whitespace characters, U+00A0, U+FEFF, and the Unicode space separators. U+FEFF is ECMAScript whitespace although it is not Unicode `White_Space`.
 3. **Embedded explicit scheme without a payload.** Anywhere in the string, a colon is at the end of the string or is followed by whitespace, and either
    - the run of ASCII letters immediately before the colon, lowercased, is one of the known schemes `http`, `https`, `ftp`, `ftps`, `file`, `data`, `mailto`, `javascript`, `vbscript`, `tel`, `sms`, `urn`, `ws`, `wss`, `blob`, `about`, `irc`, `ssh`, `git`, `magnet`, `geo`, `sip`, `sips`, `xmpp`, `ldap`, `ldaps`, `news`, `nntp`, `did`, and that run is at the start of the string or is preceded by a character that is not an ASCII letter or digit; or
-   - the run of ASCII letters, digits, `+`, `-`, and `.` immediately before the colon starts with an ASCII letter and contains `+` (for example `custom+1:`).
+   - scanning left from the colon across the run of ASCII letters, digits, `+`, `-`, and `.` immediately before it, a `+` is passed and then an ASCII letter is reached before the run ends (for example `custom+1:` and `See 1abc+2:`). The run itself need not start with a letter.
 4. **Path form.** The string contains `../`, or begins with `/`, `./`, or `\`.
 
 A word followed by a colon inside prose is not treated as a URI just because of the colon. Prose such as `"Final score: 42"` stays valid.
@@ -151,9 +151,10 @@ A word followed by a colon inside prose is not treated as a URI just because of 
 | `"See about:blank"` | rejected | embedded `<scheme>:<non-whitespace>` (rule 2) |
 | `"See ftp://host"` | rejected | embedded `<scheme>://` (rule 2) |
 | `"See mailto:"`, `"See https: example"`, `"See data:"`, `"See javascript: alert(1)"` | rejected | known scheme, empty path or followed by whitespace (rule 3) |
-| `"custom+1:"`, `"See custom+1:"` | rejected | scheme starting with a letter and containing `+` (rule 1 or 3) |
+| `"custom+1:"`, `"See custom+1:"`, `"See 1abc+2:"` | rejected | a `+` followed, further left, by an ASCII letter inside the run (rule 1 or 3) |
 | `"Final score: 42"` | accepted | ordinary prose colon; `score` is not a known scheme and carries no payload |
-| `"Bonus +HP: restore health."` | accepted | the `+` comes before `HP`, so the token does not start with a letter |
+| `"Bonus +HP: restore health."` | accepted | scanning left from the colon, `HP` comes before `+`, so no letter is reached after a `+` |
+| `"Final score:"` followed by U+FEFF and `42` | accepted | U+FEFF is ECMAScript whitespace, so the colon has no payload |
 | `"Reach the exit: collect all beacons."` | accepted | ordinary prose colon |
 | `"See sftp:"`, `"See webcal:"`, `"See custom-1:"` | accepted | unknown scheme in the middle, empty path or followed by whitespace; outside this heuristic |
 | `"Chapter 2: intro"`, `"Level 3: done"`, `"Time 10:30"` | accepted | no scheme token with a letter before the colon |
