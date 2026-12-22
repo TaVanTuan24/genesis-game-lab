@@ -6,8 +6,8 @@ These rules apply to people and automated agents working in this public reposito
 
 - Change only this repository.
 - Keep the pnpm workspace layout: `packages/*` and `apps/*`.
-- Workspace packages export bootstrap metadata only.
-- Do not add a game engine, a UI, a runtime AI provider, or inference calls in this bootstrap.
+- `@genesis/core` exports bootstrap metadata plus the M1-001 Genome v0 parser, static validator, canonicalization, and hashing APIs; `packages/evolution` and `apps/studio` export bootstrap metadata only.
+- Do not add a game engine, a UI, a runtime AI provider, or inference calls.
 
 ## Offline baseline
 
